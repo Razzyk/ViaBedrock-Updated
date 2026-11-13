@@ -396,6 +396,9 @@ public final class EntityMetadataRewriter {
                 if (entity.javaType().isOrHasParent(EntityTypes26_3.ABSTRACT_HORSE)) {
                     break; // The Java client gets horse taming state from the horse flags.
                 }
+                if (entity.javaType().is(EntityTypes26_3.ITEM)) {
+                    break; // The Bedrock server enforces who can pick up a dropped item.
+                }
                 final long ownerId = readNumber(entityData).longValue();
                 if (ownerId == -1) {
                     break; // No owner
