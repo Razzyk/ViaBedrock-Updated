@@ -90,25 +90,9 @@ public class SmithingContainer extends Container {
     }
 
     @Override
-    public BedrockItem getItem(final int bedrockSlot) {
-        return switch (bedrockSlot) {
-            case TEMPLATE_SLOT -> this.items[0];
-            case INPUT_SLOT -> this.items[1];
-            case MATERIAL_SLOT -> this.items[2];
-            case RESULT_SLOT -> this.items[3];
-            default -> throw new IllegalArgumentException("Invalid slot for Smithing Container: " + bedrockSlot);
-        };
-    }
-
-    @Override
-    public boolean setItem(final int bedrockSlot, final BedrockItem item) {
-        return switch (bedrockSlot) {
-            case TEMPLATE_SLOT -> super.setItem(0, item);
-            case INPUT_SLOT -> super.setItem(1, item);
-            case MATERIAL_SLOT -> super.setItem(2, item);
-            case RESULT_SLOT -> super.setItem(3, item);
-            default -> throw new IllegalArgumentException("Invalid slot for Smithing Container: " + bedrockSlot);
-        };
+    protected int storageSlot(final int bedrockSlot) {
+        final int slot = this.javaSlot(bedrockSlot);
+        return this.bedrockSlot(slot) == bedrockSlot ? slot : -1;
     }
 
     @Override

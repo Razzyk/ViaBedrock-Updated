@@ -312,7 +312,13 @@ public class ItemRewriter extends StoredObject {
         }
 
         final CompoundTag item = BedrockProtocol.MAPPINGS.getBedrockItems().get(identifier);
-        return item.getInt("maxStackSize", 64);
+        return item == null ? 64 : Math.max(1, item.getInt("maxStackSize", 64));
+    }
+
+    public boolean isFurnaceFuel(final BedrockItem bedrockItem) {
+        final String identifier = this.items.inverse().get(bedrockItem.identifier());
+        final CompoundTag item = BedrockProtocol.MAPPINGS.getBedrockItems().get(identifier);
+        return item != null && item.getFloat("furnaceBurnDuration") > 0;
     }
 
     public BiMap<String, Integer> getItems() {

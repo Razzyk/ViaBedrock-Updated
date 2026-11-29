@@ -27,6 +27,8 @@ import net.raphimc.viabedrock.protocol.rewriter.resourcepack.CustomItemTextureRe
 import net.raphimc.viabedrock.protocol.rewriter.resourcepack.GlyphSheetResourceRewriter;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
@@ -78,6 +80,16 @@ public final class ResourcePackRewriter {
         final JsonObject root = new JsonObject();
         root.add("pack", pack);
         return root;
+    }
+
+    public static byte[] consentPack() {
+        final Content content = new InMemoryContent();
+        content.putJson("pack.mcmeta", createPackManifest());
+        try {
+            return content.toZip();
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private ResourcePackRewriter() {

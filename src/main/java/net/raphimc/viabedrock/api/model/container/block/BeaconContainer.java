@@ -117,16 +117,9 @@ public class BeaconContainer extends Container {
     }
 
     @Override
-    public BedrockItem getItem(int bedrockSlot) {
-        // Fix magic offset
-        bedrockSlot -= 27;
-        return this.items[bedrockSlot];
-    }
-
-    @Override
-    public boolean setItem(final int bedrockSlot, final BedrockItem item) {
-        // Fix magic offset
-        return super.setItem(bedrockSlot - 27, item);
+    protected int storageSlot(final int bedrockSlot) {
+        final int slot = this.javaSlot(bedrockSlot);
+        return this.bedrockSlot(slot) == bedrockSlot ? slot : -1;
     }
 
     public void updateEffects(final int primaryEffect, final int secondaryEffect) {

@@ -35,14 +35,10 @@ public class ItemStackResponseType extends Type<ItemStackResponseInfo> {
 
     @Override
     public ItemStackResponseInfo read(final ByteBuf buffer) {
-        final ItemStackNetResult result = ItemStackNetResult.getByValue(buffer.readByte());
+        final ItemStackNetResult result = ItemStackNetResult.getByValue(buffer.readUnsignedByte(), ItemStackNetResult.Error);
         final int requestId = BedrockTypes.VAR_INT.read(buffer);
-
-        if (result != ItemStackNetResult.Success) {
-            return new ItemStackResponseInfo(result, requestId, null);
-        }
-
-        final List<ItemStackResponseContainerInfo> containers = List.of(InventoryTypes.ITEM_STACK_RESPONSE_CONTAINERS.read(buffer));
+        final List<ItemStackResponseContainerInfo> containers = buffer.readBoolean()
+            ? List.of(InventoryTypes.ITEM_STACK_RESPONSE_CONTAINERS.read(buffer)) : List.of();
 
         return new ItemStackResponseInfo(result, requestId, containers);
     }
@@ -52,11 +48,11 @@ public class ItemStackResponseType extends Type<ItemStackResponseInfo> {
         buffer.writeByte(value.result().getValue());
         BedrockTypes.VAR_INT.write(buffer, value.requestId());
 
-        if (value.result() != ItemStackNetResult.Success) {
-            return;
+        final boolean hasContainers = !value.containers().isEmpty();
+        buffer.writeBoolean(hasContainers);
+        if (hasContainers) {
+            InventoryTypes.ITEM_STACK_RESPONSE_CONTAINERS.write(buffer, value.containers().toArray(new ItemStackResponseContainerInfo[0]));
         }
-
-        InventoryTypes.ITEM_STACK_RESPONSE_CONTAINERS.write(buffer, value.containers().toArray(new ItemStackResponseContainerInfo[0]));
     }
 
 }

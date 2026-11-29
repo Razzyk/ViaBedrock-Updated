@@ -52,6 +52,7 @@ import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.Direction;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.AnimateAction;
+import net.raphimc.viabedrock.protocol.data.enums.java.EntityEvent;
 import net.raphimc.viabedrock.protocol.data.enums.java.Relative;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
@@ -471,9 +472,38 @@ public final class EntityPackets {
                     }
                 }
                 default -> {
-                    wrapper.cancel();
-                    // TODO: Handle remaining events
-                    // throw new IllegalStateException("Unhandled ActorEvent: " + event);
+                    final EntityEvent javaEvent = switch (event) {
+                        case JUMP -> EntityEvent.JUMP;
+                        case START_ATTACKING -> EntityEvent.START_ATTACKING;
+                        case STOP_ATTACKING -> EntityEvent.STOP_ATTACKING;
+                        case TAMING_FAILED -> EntityEvent.TAMING_FAILED;
+                        case TAMING_SUCCEEDED -> EntityEvent.TAMING_SUCCEEDED;
+                        case SHAKE_WETNESS -> EntityEvent.SHAKE_WETNESS;
+                        case SHAKE_WETNESS_STOP -> EntityEvent.CANCEL_SHAKE_WETNESS;
+                        case EAT_GRASS -> EntityEvent.EAT_GRASS;
+                        case START_OFFER_FLOWER -> EntityEvent.OFFER_FLOWER;
+                        case STOP_OFFER_FLOWER -> EntityEvent.STOP_OFFER_FLOWER;
+                        case LOVE_HEARTS -> entity.javaType().is(EntityTypes26_3.VILLAGER) ? EntityEvent.LOVE_HEARTS : EntityEvent.IN_LOVE_HEARTS;
+                        case IN_LOVE_HEARTS -> EntityEvent.IN_LOVE_HEARTS;
+                        case VILLAGER_ANGRY -> EntityEvent.VILLAGER_ANGRY;
+                        case VILLAGER_HAPPY -> EntityEvent.VILLAGER_HAPPY;
+                        case WITCH_HAT_MAGIC -> EntityEvent.WITCH_HAT_MAGIC;
+                        case FIREWORKS_EXPLODE -> EntityEvent.FIREWORKS_EXPLODE;
+                        case SILVERFISH_MERGE_ANIM -> EntityEvent.SILVERFISH_MERGE_ANIM;
+                        case TALISMAN_ACTIVATE -> EntityEvent.PROTECTED_FROM_DEATH;
+                        case ZOMBIE_CONVERTING -> EntityEvent.ZOMBIE_CONVERTING;
+                        case INSTANT_DEATH -> EntityEvent.POOF;
+                        default -> null;
+                    };
+                    if (javaEvent == null) {
+                        wrapper.cancel();
+                        if (event == ActorEvent.PLAY_AMBIENT) {
+                            entity.playSound("ambient");
+                        }
+                    } else {
+                        wrapper.write(Types.INT, entity.javaId());
+                        wrapper.write(Types.BYTE, javaEvent.getValue());
+                    }
                 }
             }
         });

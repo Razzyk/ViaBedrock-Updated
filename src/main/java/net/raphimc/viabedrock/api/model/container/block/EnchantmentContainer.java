@@ -31,7 +31,6 @@ import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
-import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestInfo;
@@ -82,16 +81,9 @@ public class EnchantmentContainer extends Container {
     }
 
     @Override
-    public BedrockItem getItem(int bedrockSlot) {
-        // Fix magic offset
-        bedrockSlot -= 14;
-        return this.items[bedrockSlot];
-    }
-
-    @Override
-    public boolean setItem(final int bedrockSlot, final BedrockItem item) {
-        // Fix magic offset
-        return super.setItem(bedrockSlot - 14, item);
+    protected int storageSlot(final int bedrockSlot) {
+        final int slot = this.javaSlot(bedrockSlot);
+        return this.bedrockSlot(slot) == bedrockSlot ? slot : -1;
     }
 
     @Override

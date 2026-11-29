@@ -20,8 +20,6 @@ package net.raphimc.viabedrock.protocol.storage;
 import com.viaversion.viaversion.api.connection.StorableObject;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
 import net.raphimc.viabedrock.api.resourcepack.content.ZipContent;
-import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PackType;
-
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -31,8 +29,11 @@ public class ResourcePackDownloadTracker implements StorableObject {
 
     private final Map<String, Download> downloads = new HashMap<>();
 
-    public Download add(final String key, final long size, final long chunkSize, final byte[] hash, final boolean premium, final PackType type) {
-        final Download download = new Download(hash, premium, type, chunkSize, new boolean[Math.toIntExact((long) Math.ceil((double) size / chunkSize))], new byte[Math.toIntExact(size)]);
+    public Download add(final String key, final long size, final long chunkSize, final byte[] hash) {
+        if (size <= 0 || size > Integer.MAX_VALUE || chunkSize <= 0) {
+            throw new IllegalArgumentException("Invalid resource pack size");
+        }
+        final Download download = new Download(hash, chunkSize, new boolean[(int) ((size - 1) / chunkSize + 1)], new byte[(int) size]);
         this.downloads.put(key, download);
         return download;
     }
@@ -45,23 +46,27 @@ public class ResourcePackDownloadTracker implements StorableObject {
         this.downloads.remove(key);
     }
 
-    public record Download(byte[] hash, boolean premium, PackType type, long chunkSize, boolean[] receivedChunks, byte[] data) {
+    public record Download(byte[] hash, long chunkSize, boolean[] receivedChunks, byte[] data) {
 
         public ResourcePack processDataChunk(final long chunk, final byte[] data) {
             if (chunk < 0 || chunk >= this.receivedChunks.length) {
                 throw new IllegalStateException("Received out of bounds chunk");
             }
-            if (this.receivedChunks[Math.toIntExact(chunk)]) {
-                throw new IllegalStateException("Received duplicate chunk");
+            if (this.receivedChunks[(int) chunk]) {
+                return null;
+            }
+            final int offset = Math.toIntExact(chunk * this.chunkSize);
+            if (data.length != Math.min(this.chunkSize, this.data.length - offset)) {
+                throw new IllegalStateException("Received invalid resource pack chunk size");
             }
 
-            System.arraycopy(data, 0, this.data, Math.toIntExact(chunk * this.chunkSize), data.length);
+            System.arraycopy(data, 0, this.data, offset, data.length);
             this.receivedChunks[Math.toIntExact(chunk)] = true;
             if (this.hasReceivedAllChunks()) {
                 try {
                     final MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
                     final byte[] hash = sha256.digest(this.data);
-                    if (!Arrays.equals(hash, this.hash)) {
+                    if (this.hash.length != 0 && !Arrays.equals(hash, this.hash)) {
                         throw new IllegalStateException("Hash mismatch");
                     }
                 } catch (final Throwable e) {

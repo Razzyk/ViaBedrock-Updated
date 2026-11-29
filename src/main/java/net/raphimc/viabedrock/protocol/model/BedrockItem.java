@@ -161,6 +161,10 @@ public class BedrockItem implements Item {
         return this.netId;
     }
 
+    public int netIdOrZero() {
+        return this.netId == null ? 0 : this.netId;
+    }
+
     public void setNetId(final Integer netId) {
         this.netId = netId;
     }

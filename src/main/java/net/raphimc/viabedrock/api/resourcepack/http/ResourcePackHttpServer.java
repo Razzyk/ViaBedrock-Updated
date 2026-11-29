@@ -26,27 +26,25 @@ import io.netty.handler.codec.http.*;
 import io.netty.handler.stream.ChunkedStream;
 import io.netty.handler.stream.ChunkedWriteHandler;
 import net.raphimc.viabedrock.ViaBedrock;
-import net.raphimc.viabedrock.api.resourcepack.content.Content;
-import net.raphimc.viabedrock.protocol.rewriter.ResourcePackRewriter;
-import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.logging.Level;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ResourcePackHttpServer {
 
     private final InetSocketAddress bindAddress;
     private final ChannelFuture channelFuture;
-    private final Map<UUID, UserConnection> connections = new HashMap<>();
+    private final NioEventLoopGroup eventLoopGroup = new NioEventLoopGroup(0);
+    private final Map<UUID, byte[]> packs = new ConcurrentHashMap<>();
 
     public ResourcePackHttpServer(final InetSocketAddress bindAddress) {
         this.bindAddress = bindAddress;
         this.channelFuture = new ServerBootstrap()
-            .group(new NioEventLoopGroup(0))
+            .group(this.eventLoopGroup)
             .channel(NioServerSocketChannel.class)
             .option(ChannelOption.SO_BACKLOG, 128)
             .childOption(ChannelOption.TCP_NODELAY, true)
@@ -58,7 +56,7 @@ public class ResourcePackHttpServer {
                     channel.pipeline().addLast("chunked_writer", new ChunkedWriteHandler());
                     channel.pipeline().addLast("http_handler", new SimpleChannelInboundHandler<>() {
                         @Override
-                        protected void channelRead0(final ChannelHandlerContext ctx, final Object msg) throws InterruptedException {
+                        protected void channelRead0(final ChannelHandlerContext ctx, final Object msg) {
                             if (msg instanceof HttpRequest request) {
                                 if (!request.method().equals(HttpMethod.GET)) {
                                     ctx.close();
@@ -66,41 +64,24 @@ public class ResourcePackHttpServer {
                                 }
 
                                 final QueryStringDecoder queryStringDecoder = new QueryStringDecoder(request.uri());
-                                if (!queryStringDecoder.parameters().containsKey("token")) {
+                                final List<String> tokens = queryStringDecoder.parameters().get("token");
+                                if (tokens == null || tokens.size() != 1) {
                                     ctx.close();
                                     return;
                                 }
-                                final UUID uuid = UUID.fromString(queryStringDecoder.parameters().get("token").get(0));
-                                final UserConnection user = ResourcePackHttpServer.this.connections.get(uuid);
-                                if (user == null) {
+                                final UUID uuid = UUID.fromString(tokens.get(0));
+                                final byte[] data = ResourcePackHttpServer.this.packs.get(uuid);
+                                if (data == null) {
                                     ctx.close();
                                     return;
                                 }
 
-                                while (!user.has(ResourcePackStorage.class)) {
-                                    Thread.sleep(100);
-                                }
-                                final ResourcePackStorage resourcePackStorage = user.get(ResourcePackStorage.class);
-
-                                try {
-                                    final long start = System.nanoTime();
-                                    final Content javaContent = ResourcePackRewriter.bedrockToJava(resourcePackStorage);
-                                    final byte[] data = javaContent.toZip();
-                                    final long end = System.nanoTime();
-                                    ViaBedrock.getPlatform().getLogger().log(Level.INFO, "Converted resource packs in " + ((end - start) / 1_000_000L) + "ms");
-                                    System.gc(); // Resource pack conversion is very memory intensive, so we trigger a GC after conversion to free up memory as soon as possible
-
-                                    final DefaultHttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
-                                    response.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
-                                    response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/octet-stream");
-                                    response.headers().set(HttpHeaderNames.CONTENT_LENGTH, data.length);
-                                    response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-                                    ctx.write(response);
-                                    ctx.writeAndFlush(new HttpChunkedInput(new ChunkedStream(new ByteArrayInputStream(data), 65535))).addListener(ChannelFutureListener.CLOSE);
-                                } catch (final Throwable e) {
-                                    ViaBedrock.getPlatform().getLogger().log(Level.SEVERE, "Failed to convert resource packs", e);
-                                    ctx.close();
-                                }
+                                final DefaultHttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+                                response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/octet-stream");
+                                response.headers().set(HttpHeaderNames.CONTENT_LENGTH, data.length);
+                                response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+                                ctx.write(response);
+                                ctx.writeAndFlush(new HttpChunkedInput(new ChunkedStream(new ByteArrayInputStream(data), 65535))).addListener(ChannelFutureListener.CLOSE);
                             }
                         }
 
@@ -115,22 +96,22 @@ public class ResourcePackHttpServer {
             .syncUninterruptibly();
     }
 
-    public void addConnection(final UUID uuid, final UserConnection connection) {
-        synchronized (this.connections) {
-            this.connections.put(uuid, connection);
-        }
+    public UUID addPack(final UserConnection connection, final byte[] data) {
+        final UUID token = UUID.randomUUID();
+        this.packs.put(token, data);
+        connection.getChannel().closeFuture().addListener(future -> this.removePack(token));
+        return token;
+    }
 
-        connection.getChannel().closeFuture().addListener(future -> {
-            synchronized (this.connections) {
-                this.connections.remove(uuid);
-            }
-        });
+    public void removePack(final UUID token) {
+        this.packs.remove(token);
     }
 
     public void stop() {
         if (this.channelFuture != null) {
             this.channelFuture.channel().close();
         }
+        this.eventLoopGroup.shutdownGracefully();
     }
 
     public String getUrl() {

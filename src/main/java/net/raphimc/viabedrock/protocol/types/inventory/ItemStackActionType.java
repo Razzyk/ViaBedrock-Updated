@@ -38,7 +38,10 @@ public class ItemStackActionType extends Type<ItemStackRequestAction> {
 
     @Override
     public void write(final ByteBuf buffer, final ItemStackRequestAction value) {
-        buffer.writeByte(value.getType().getValue());
+        final int action = value.getType().getValue();
+        // The variant omits the two reserved action IDs between Create and ScreenLabTableCombine.
+        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, action > 8 ? action - 2 : action);
+        buffer.writeByte(action);
         switch (value.getType()) {
             case Take -> {
                 final ItemStackRequestAction.TakeAction takeAction = (ItemStackRequestAction.TakeAction) value;
@@ -101,7 +104,6 @@ public class ItemStackActionType extends Type<ItemStackRequestAction> {
 
                 BedrockTypes.UNSIGNED_VAR_INT.write(buffer, craftRecipeAutoAction.recipeNetworkId());
                 buffer.writeByte(craftRecipeAutoAction.numberOfRequestedCrafts());
-                buffer.writeByte(craftRecipeAutoAction.timesCrafted());
                 BedrockTypes.ITEM_ENTRY_ARRAY.write(buffer, craftRecipeAutoAction.ingredients().toArray(new ItemEntry[0]));
             }
             case CraftCreative -> {
@@ -121,12 +123,12 @@ public class ItemStackActionType extends Type<ItemStackRequestAction> {
 
                 BedrockTypes.VAR_INT.write(buffer, hudMineBlockAction.hotbarSlot());
                 BedrockTypes.VAR_INT.write(buffer, hudMineBlockAction.predictedDurability());
-                BedrockTypes.VAR_INT.write(buffer, hudMineBlockAction.stackNetworkId());
+                buffer.writeIntLE(hudMineBlockAction.stackNetworkId());
             }
             case CraftRepairAndDisenchant -> {
                 final ItemStackRequestAction.CraftGrindstoneAction craftGrindstoneAction = (ItemStackRequestAction.CraftGrindstoneAction) value;
 
-                BedrockTypes.UNSIGNED_VAR_INT.write(buffer, craftGrindstoneAction.recipeNetworkId());
+                buffer.writeIntLE(craftGrindstoneAction.recipeNetworkId());
                 buffer.writeByte(craftGrindstoneAction.numberOfRequestedCrafts());
                 BedrockTypes.VAR_INT.write(buffer, craftGrindstoneAction.repairCost());
             }

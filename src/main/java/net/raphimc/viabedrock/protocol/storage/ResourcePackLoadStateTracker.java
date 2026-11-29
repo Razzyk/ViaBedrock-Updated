@@ -72,7 +72,9 @@ public class ResourcePackLoadStateTracker extends StoredObject {
     }
 
     public void addLocalResourcePack(final ResourcePack resourcePack) {
-        this.resourcePacks.put(resourcePack.key(), resourcePack);
+        if (!this.requests.containsKey(resourcePack.key()) || this.resourcePacks.putIfAbsent(resourcePack.key(), resourcePack) != null) {
+            return;
+        }
         if (this.remainingResourcePackCount.decrementAndGet() == 0) {
             ViaBedrock.getPlatform().getLogger().log(Level.INFO, "All resource packs have been loaded");
             this.loadFuture.complete(null);
@@ -81,6 +83,10 @@ public class ResourcePackLoadStateTracker extends StoredObject {
 
     public ResourcePack getResourcePack(final ResourcePack.Key key) {
         return this.resourcePacks.get(key);
+    }
+
+    public void fail(final Throwable error) {
+        this.loadFuture.completeExceptionally(error);
     }
 
     public CompletableFuture<Void> loadRequestedResourcePacks() {
@@ -106,7 +112,11 @@ public class ResourcePackLoadStateTracker extends StoredObject {
                     try {
                         final BedrockPackDownloader downloader = new BedrockPackDownloader(info.httpUrl());
                         downloader.getContentLength(); // Check if the pack is available before downloading
-                        this.addRemoteResourcePack(new ResourcePack(new ZipContent(downloader.download())));
+                        final ResourcePack resourcePack = new ResourcePack(new ZipContent(downloader.download()));
+                        if (!resourcePack.key().equals(info.key())) {
+                            throw new IllegalStateException("Downloaded pack key does not match " + info.key());
+                        }
+                        this.addRemoteResourcePack(resourcePack);
                     } catch (final Throwable e) {
                         if (!(e.getCause() instanceof InterruptedException)) {
                             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to download resource pack: " + info.key(), e);
@@ -143,11 +153,14 @@ public class ResourcePackLoadStateTracker extends StoredObject {
             this.loadFuture.completeExceptionally(e);
             return null;
         });
-        return this.loadFuture;
+        return this.loadFuture.orTimeout(2, TimeUnit.MINUTES);
     }
 
     public void loadUnrequestedResourcePacks(final ResourcePack.Key[] keys) {
         for (ResourcePack.Key key : keys) {
+            if (this.resourcePacks.containsKey(key)) {
+                continue;
+            }
             if (BedrockProtocol.MAPPINGS.getBedrockResourcePacks().containsKey(key)) {
                 this.resourcePacks.put(key, BedrockProtocol.MAPPINGS.getBedrockResourcePacks().get(key));
             } else if (Via.getManager().getProviders().get(ResourcePackProvider.class).has(key)) {
@@ -173,7 +186,7 @@ public class ResourcePackLoadStateTracker extends StoredObject {
         this.javaClientAccepted = true;
     }
 
-    public record Info(ResourcePack.Key key, byte[] contentKey, String contentId, URL httpUrl) {
+    public record Info(ResourcePack.Key key, byte[] contentKey, String contentId, URL httpUrl, String subpack) {
     }
 
 }

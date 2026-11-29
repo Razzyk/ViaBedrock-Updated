@@ -22,6 +22,7 @@ import com.viaversion.viaversion.libs.gson.JsonElement;
 import com.viaversion.viaversion.libs.gson.JsonObject;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.resourcepack.content.Content;
+import net.raphimc.viabedrock.api.resourcepack.content.InMemoryContent;
 import net.raphimc.viabedrock.api.resourcepack.content.ZipContent;
 
 import javax.crypto.Cipher;
@@ -30,6 +31,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -38,8 +40,6 @@ import java.util.logging.Level;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-// TODO: dependencies handling
-// TODO: subpack handling
 public class ResourcePack {
 
     private static final byte[] CONTENTS_JSON_ENCRYPTION_VERSION = new byte[]{(byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
@@ -49,15 +49,19 @@ public class ResourcePack {
     private final Key key;
     private final String name;
     private final Content content;
+    private final List<Key> dependencies;
 
     public ResourcePack(Content content) {
         try {
             if (!content.contains("manifest.json") && !content.contains("pack_manifest.json")) {
                 // CDN packs are allowed to contain a single .zip file at the root
                 final List<String> files = content.getFilesDeep("", "");
-                if (files.size() == 1 && files.get(0).endsWith(".zip")) {
+                if (files.size() == 1 && (files.get(0).endsWith(".zip") || files.get(0).endsWith(".mcpack"))) {
                     content = new ZipContent(content.get(files.get(0)));
                 }
+            }
+            if (!content.contains("manifest.json") && !content.contains("pack_manifest.json")) {
+                content = unwrapDirectory(content);
             }
             if (!content.contains("manifest.json") && !content.contains("pack_manifest.json")) {
                 throw new IllegalStateException("Missing manifest.json");
@@ -69,14 +73,17 @@ public class ResourcePack {
             }
             final JsonObject headerObj = manifestJson.getAsJsonObject("header");
             final UUID id = UUID.fromString(headerObj.get("uuid").getAsString());
-            final String version;
-            if (formatVersion >= 3) {
-                version = headerObj.get("version").getAsString();
-            } else {
-                version = StreamSupport.stream(headerObj.getAsJsonArray("version").spliterator(), false).map(JsonElement::getAsString).collect(Collectors.joining("."));
-            }
-            this.key = new Key(id, version);
+            this.key = new Key(id, versionString(headerObj.get("version")));
             this.name = headerObj.get("name").getAsString();
+            final List<Key> dependencies = new ArrayList<>();
+            if (manifestJson.get("dependencies") instanceof JsonArray entries) {
+                for (JsonElement entry : entries) {
+                    if (entry instanceof JsonObject dependency && dependency.has("uuid") && dependency.has("version")) {
+                        dependencies.add(new Key(UUID.fromString(dependency.get("uuid").getAsString()), versionString(dependency.get("version"))));
+                    }
+                }
+            }
+            this.dependencies = List.copyOf(dependencies);
             /*if (formatVersion >= 2) { // Technically needed, but not feasible to implement currently
              *     final Semver minEngineVersion;
              *     if (formatVersion >= 3) {
@@ -92,6 +99,61 @@ public class ResourcePack {
         } catch (final Throwable e) {
             throw new RuntimeException("Failed to parse resource pack", e);
         }
+    }
+
+    private ResourcePack(final ResourcePack source, final Content content) {
+        this.key = source.key;
+        this.name = source.name;
+        this.dependencies = source.dependencies;
+        this.content = content;
+    }
+
+    private static String versionString(final JsonElement version) {
+        return version instanceof JsonArray parts
+            ? StreamSupport.stream(parts.spliterator(), false).map(JsonElement::getAsString).collect(Collectors.joining("."))
+            : version.getAsString();
+    }
+
+    private static Content unwrapDirectory(final Content original) {
+        final List<String> files = original.getFilesDeep("", "");
+        if (files.isEmpty()) {
+            return original;
+        }
+        final int slash = files.get(0).indexOf('/');
+        if (slash < 0) {
+            return original;
+        }
+        final String prefix = files.get(0).substring(0, slash + 1);
+        if ((!original.contains(prefix + "manifest.json") && !original.contains(prefix + "pack_manifest.json"))
+            || files.stream().anyMatch(path -> !path.startsWith(prefix))) {
+            return original;
+        }
+        final Content normalized = new InMemoryContent();
+        for (String file : files) {
+            normalized.copyFrom(original, file, file.substring(prefix.length()));
+        }
+        return normalized;
+    }
+
+    public ResourcePack selectSubpack(final String name) {
+        if (name.isEmpty()) {
+            return this;
+        }
+        final String prefix = "subpacks/" + name + "/";
+        final List<String> files = this.content.getFilesDeep(prefix, "");
+        if (files.isEmpty()) {
+            return this;
+        }
+        final Content merged = new InMemoryContent();
+        merged.putAll(this.content);
+        for (String path : files) {
+            merged.copyFrom(this.content, path, path.substring(prefix.length()));
+        }
+        return new ResourcePack(this, merged);
+    }
+
+    public List<Key> dependencies() {
+        return this.dependencies;
     }
 
     public void decryptContent(final byte[] contentKey, final String expectedContentId) {

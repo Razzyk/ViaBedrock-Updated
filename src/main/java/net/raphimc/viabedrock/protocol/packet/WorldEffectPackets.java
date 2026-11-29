@@ -44,6 +44,10 @@ import net.raphimc.viabedrock.protocol.data.enums.Direction;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.LevelEvent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.NoteBlockInstrument;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ParticleType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.CameraShakeAction;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.CameraShakeType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HudElement;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HudVisibility;
 import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
 import net.raphimc.viabedrock.protocol.data.enums.java.PositionSourceType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.SoundSource;
@@ -54,6 +58,7 @@ import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.BreakingTracker;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
+import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
@@ -69,6 +74,34 @@ public final class WorldEffectPackets {
     private static final boolean LEVEL_SOUND_DEBUG_LOG = false;
 
     public static void register(final BedrockProtocol protocol) {
+        protocol.registerClientbound(ClientboundBedrockPackets.SET_HUD, null, wrapper -> {
+            wrapper.cancel();
+            final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+            int elements = 0;
+            for (int i = 0; i < count; i++) {
+                final HudElement element = HudElement.getByValue(wrapper.read(BedrockTypes.VAR_INT));
+                if (element != null) {
+                    elements |= 1 << element.getValue();
+                }
+            }
+            final HudVisibility visibility = HudVisibility.getByValue(wrapper.read(BedrockTypes.VAR_INT));
+            if (visibility != null) {
+                wrapper.user().get(ClientVisualsStorage.class).setHudVisibility(elements, visibility == HudVisibility.Hide);
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.CAMERA_SHAKE, null, wrapper -> {
+            wrapper.cancel();
+            final float intensity = wrapper.read(BedrockTypes.FLOAT_LE);
+            final float duration = wrapper.read(BedrockTypes.FLOAT_LE);
+            final CameraShakeType type = CameraShakeType.getByValue(wrapper.read(Types.UNSIGNED_BYTE));
+            final CameraShakeAction action = CameraShakeAction.getByValue(wrapper.read(Types.UNSIGNED_BYTE));
+            final ClientVisualsStorage visuals = wrapper.user().get(ClientVisualsStorage.class);
+            if (action == CameraShakeAction.Stop) {
+                visuals.stopCameraShake();
+            } else if (action == CameraShakeAction.Add && type != null) {
+                visuals.addCameraShake(intensity, duration, type == CameraShakeType.Rotational);
+            }
+        });
         /*protocol.registerClientbound(ClientboundBedrockPackets.UPDATE_SOUND_DATA, null, wrapper -> {
          *     wrapper.read(BedrockTypes.UNSIGNED_LONG_LE); // server sound handle
          *

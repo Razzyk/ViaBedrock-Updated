@@ -127,21 +127,32 @@ public interface ItemDescriptor {
 
         @Override
         public boolean matchesItem(final UserConnection user, final BedrockItem item) {
-            // TODO
-            return false;
+            final Integer itemId = this.resolveItemId(user);
+            return itemId != null && !item.isEmpty() && item.identifier() == itemId
+                && item.amount() >= this.amount && ItemDescriptor.matchesAuxValue(this.auxValue, item);
         }
 
         @Override
         public void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
             final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
-            final int itemId = itemRewriter.getItems().get(this.fullName); //TODO: Check if this is correct
-            final Item javaItem = itemRewriter.javaItem(new BedrockItem(itemId));
-            if (javaItem == null) {
-                throw new IllegalStateException("Could not find Java item for Bedrock ID: " + itemId);
+            final Integer itemId = this.resolveItemId(user);
+            if (itemId == null) {
+                packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+                return;
             }
 
+            final Item javaItem = itemRewriter.javaItem(new BedrockItem(itemId, (short) Math.max(0, this.auxValue), (byte) 1));
             packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item")); // Slot Display Type
             packet.write(Types.VAR_INT, javaItem.identifier()); // Item ID
+        }
+
+        public Integer resolveItemId(final UserConnection user) {
+            String identifier = this.fullName;
+            final int separator = identifier.lastIndexOf(':');
+            if (separator > identifier.indexOf(':') && identifier.substring(separator + 1).matches("[0-9]+")) {
+                identifier = identifier.substring(0, separator);
+            }
+            return user.get(ItemRewriter.class).getItems().get(Key.namespaced(identifier));
         }
 
         @Override

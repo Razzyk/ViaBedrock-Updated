@@ -186,7 +186,8 @@ public class EntityTracker extends StoredObject {
     }
 
     public Entity getEntityByJid(final int javaId) {
-        return this.entities.get((long) this.javaIdToUniqueId.get(javaId));
+        final Long uniqueId = this.javaIdToUniqueId.get(javaId);
+        return uniqueId == null ? null : this.entities.get(uniqueId.longValue());
     }
 
     public ClientPlayerEntity getClientPlayer() {

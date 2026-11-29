@@ -17,6 +17,7 @@ public final class ViaBedrockDataGenerator implements ModInitializer {
         try {
             DumpOutput.prepare();
             dumpHeightmapBlockStates();
+            DumpOutput.writeNbt("block_light_data.nbt", BlockLightDataDumper.dump());
             EntityMetadataDumper.dump();
             EffectRegistry.dump();
         } catch (IOException exception) {

@@ -77,6 +77,10 @@ This file has been generated using `./gradlew generateBedrockSoundLists` from th
 
 Run `./gradlew syncDerivedMappings` after updating the Bedrock palette and Java registry. It adds sign and shelf tags and directly named potted blocks. Other entries in these files remain curated.
 
+### data/java/block_light_data.nbt
+
+Generated from the Java Edition block state registry, including light emission, light dampening, and face occlusion. See [generator/README.md](generator/README.md).
+
 ### data/java/effects.json
 
 This file can be dumped with the Fabric mod in `generator`.

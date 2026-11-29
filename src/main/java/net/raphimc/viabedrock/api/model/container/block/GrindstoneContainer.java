@@ -25,7 +25,6 @@ import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
-import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 
 public class GrindstoneContainer extends Container {
@@ -65,21 +64,9 @@ public class GrindstoneContainer extends Container {
     }
 
     @Override
-    public BedrockItem getItem(final int bedrockSlot) {
-        // Fix magic offset
-        return switch (bedrockSlot) {
-            case 50 -> super.getItem(2);
-            default -> super.getItem(bedrockSlot - 16);
-        };
-    }
-
-    @Override
-    public boolean setItem(final int bedrockSlot, final BedrockItem item) {
-        // Fix magic offset
-        return switch (bedrockSlot) {
-            case 50 -> super.setItem(2, item);
-            default -> super.setItem(bedrockSlot - 16, item);
-        };
+    protected int storageSlot(final int bedrockSlot) {
+        final int slot = this.javaSlot(bedrockSlot);
+        return this.bedrockSlot(slot) == bedrockSlot ? slot : -1;
     }
 
 }

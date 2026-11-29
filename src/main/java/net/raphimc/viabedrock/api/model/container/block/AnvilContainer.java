@@ -79,23 +79,9 @@ public class AnvilContainer extends Container {
     }
 
     @Override
-    public BedrockItem getItem(final int bedrockSlot) {
-        return switch (bedrockSlot) {
-            case 1 -> this.items[0];
-            case 2 -> this.items[1];
-            case 50 -> this.items[2];
-            default -> throw new IllegalArgumentException("Invalid slot for Anvil Container: " + bedrockSlot);
-        };
-    }
-
-    @Override
-    public boolean setItem(final int bedrockSlot, final BedrockItem item) {
-        return switch (bedrockSlot) {
-            case 1 -> super.setItem(0, item);
-            case 2 -> super.setItem(1, item);
-            case 50 -> super.setItem(2, item);
-            default -> throw new IllegalArgumentException("Invalid slot for Anvil Container: " + bedrockSlot);
-        };
+    protected int storageSlot(final int bedrockSlot) {
+        final int slot = this.javaSlot(bedrockSlot);
+        return this.bedrockSlot(slot) == bedrockSlot ? slot : -1;
     }
 
     @Override

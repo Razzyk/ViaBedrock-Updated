@@ -44,7 +44,7 @@ public class BedrockItemType extends Type<BedrockItem> {
     @Override
     public BedrockItem read(final ByteBuf buffer) {
         final int id = BedrockTypes.VAR_INT.read(buffer);
-        if (id == 0 || id == -1) {
+        if (this.itemNetId && (id == 0 || id == -1)) {
             return BedrockItem.empty();
         }
 
@@ -69,19 +69,18 @@ public class BedrockItemType extends Type<BedrockItem> {
         final ByteBuf userData = buffer.readSlice(BedrockTypes.UNSIGNED_VAR_INT.read(buffer));
         try {
             final short marker = userData.readShortLE();
-            if (marker == 0) {
-                return item;
-            } else if (marker != -1) { // Bedrock client crashes if marker isn't -1
-                throw new IllegalStateException("Expected -1 marker but got " + marker);
-            }
-            final byte version = userData.readByte();
-            if (version == 1) {
-                item.setTag((CompoundTag) BedrockTypes.TAG_LE.read(userData));
-                item.setCanPlace(BedrockTypes.UTF8_STRING_ARRAY.read(userData));
-                item.setCanBreak(BedrockTypes.UTF8_STRING_ARRAY.read(userData));
-                if (item.identifier() == this.blockingId) {
-                    item.setBlockingTicks(userData.readLongLE());
+            if (marker == -1) {
+                if (userData.readByte() != 1) {
+                    return item;
                 }
+                item.setTag((CompoundTag) BedrockTypes.TAG_LE.read(userData));
+            } else if (marker != 0) {
+                throw new IllegalStateException("Unexpected item NBT marker: " + marker);
+            }
+            item.setCanPlace(BedrockTypes.UTF8_STRING_ARRAY.read(userData));
+            item.setCanBreak(BedrockTypes.UTF8_STRING_ARRAY.read(userData));
+            if (item.identifier() == this.blockingId) {
+                item.setBlockingTicks(userData.readLongLE());
             }
         } catch (final IndexOutOfBoundsException ignored) {
             // Bedrock client stops reading at whatever point and loads whatever it has read successfully
@@ -94,6 +93,12 @@ public class BedrockItemType extends Type<BedrockItem> {
     public void write(final ByteBuf buffer, final BedrockItem value) {
         if (value.isEmpty()) {
             BedrockTypes.VAR_INT.write(buffer, 0);
+            if (!this.itemNetId) {
+                buffer.writeShortLE(0); // count
+                BedrockTypes.UNSIGNED_VAR_INT.write(buffer, 0); // aux
+                BedrockTypes.VAR_INT.write(buffer, 0); // block runtime ID
+                BedrockTypes.UNSIGNED_VAR_INT.write(buffer, 0); // extra data length
+            }
             return;
         }
 

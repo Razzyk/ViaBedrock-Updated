@@ -26,6 +26,8 @@ import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.CraftingGrid;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
@@ -36,6 +38,7 @@ import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.InventoryRequestTracker;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
@@ -77,6 +80,7 @@ public class InventoryContainer extends Container {
         for (int i = 0; i < 4; i++) {
             combinedItems[1 + i] = hudContainer.getJavaItem(28 + i);
         }
+        combinedItems[0] = hudContainer.getJavaItem(50);
         return combinedItems;
     }
 
@@ -117,6 +121,20 @@ public class InventoryContainer extends Container {
         return this.selectedHotbarSlot;
     }
 
+    @Override
+    public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
+        final InventoryTracker inventory = this.user.get(InventoryTracker.class);
+        if (javaSlot == 0) {
+            return CraftingGrid.take(this.user, inventory.getHudContainer(), 4, revision, action);
+        }
+        final boolean handled = super.handleClick(revision, javaSlot, button, action);
+        if (handled && ((javaSlot >= 1 && javaSlot <= 4) || action == ContainerInput.QUICK_CRAFT)) {
+            CraftingGrid.refreshPreview(this.user, inventory.getHudContainer());
+            inventory.resyncJavaInventory();
+        }
+        return handled;
+    }
+
     public BedrockItem getSelectedHotbarItem() {
         return this.getItem(this.selectedHotbarSlot);
     }
@@ -137,7 +155,8 @@ public class InventoryContainer extends Container {
     @Override
     protected void onSlotChanged(final int slot, final BedrockItem oldItem, final BedrockItem newItem) {
         super.onSlotChanged(slot, oldItem, newItem);
-        if (slot == this.selectedHotbarSlot) {
+        final InventoryRequestTracker requestTracker = this.user.get(InventoryRequestTracker.class);
+        if (slot == this.selectedHotbarSlot && (requestTracker == null || !requestTracker.isPredicting())) {
             final PacketWrapper mobEquipment = PacketWrapper.create(ServerboundBedrockPackets.MOB_EQUIPMENT, this.user);
             this.onSelectedHotbarSlotChanged(oldItem, newItem, mobEquipment);
             mobEquipment.sendToServer(BedrockProtocol.class);

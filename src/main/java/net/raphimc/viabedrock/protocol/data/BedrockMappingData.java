@@ -47,6 +47,7 @@ import io.netty.buffer.Unpooled;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.BedrockProtocolVersion;
 import net.raphimc.viabedrock.api.chunk.blockstate.BlockStateUpgrader;
+import net.raphimc.viabedrock.api.chunk.light.BlockLightData;
 import net.raphimc.viabedrock.api.item.ItemUpgrader;
 import net.raphimc.viabedrock.api.model.BedrockBlockState;
 import net.raphimc.viabedrock.api.model.BlockState;
@@ -94,6 +95,7 @@ public class BedrockMappingData extends MappingDataBase {
     private BlockStateUpgrader bedrockBlockStateUpgrader;
     private BiMap<String, Integer> javaBlocks;
     private BiMap<BlockState, Integer> javaBlockStates;
+    private BlockLightData javaBlockLightData;
     private Set<BedrockBlockState> bedrockBlockStates;
     private Map<BlockState, BlockState> bedrockToJavaBlockStates;
     private Map<String, String> bedrockCustomBlockTags;
@@ -348,6 +350,7 @@ public class BedrockMappingData extends MappingDataBase {
             }
 
             final CompoundTag javaHeightMapBlockStatesTag = this.readNbt("java/heightmap_blockstates.nbt");
+            this.javaBlockLightData = new BlockLightData(this.readNbt("java/block_light_data.nbt"), this.javaBlockStates.size());
             this.javaHeightMapBlockStates = new HashMap<>(javaHeightMapBlockStatesTag.size());
             for (Map.Entry<String, Tag> entry : javaHeightMapBlockStatesTag.getValue().entrySet()) {
                 final IntSet blockStates = new IntOpenHashSet();
@@ -423,14 +426,15 @@ public class BedrockMappingData extends MappingDataBase {
             }
 
             final JsonObject bedrockItemsJson = this.readJson("bedrock/items.json");
-            final Set<String> bedrockItems = new HashSet<>(bedrockItemsJson.size());
-            this.bedrockItems = HashBiMap.create(bedrockItemsJson.size()); // TODO: this can probs be used instead of the block + meta split
+            final JsonArray runtimeItems = this.readJson("bedrock/runtime_item_states.json", JsonArray.class);
+            final Set<String> bedrockItems = new HashSet<>(runtimeItems.size());
+            this.bedrockItems = HashBiMap.create(runtimeItems.size());
             this.bedrockBlockItems = new HashSet<>();
             this.bedrockMetaItems = new HashSet<>();
-            for (Map.Entry<String, JsonElement> entry : bedrockItemsJson.entrySet()) {
-                final JsonObject itemEntry = entry.getValue().getAsJsonObject();
-                final String identifier = entry.getKey();
-                final int id = itemEntry.get("id").getAsInt();
+            for (JsonElement runtimeItemElement : runtimeItems) {
+                final JsonObject runtimeItem = runtimeItemElement.getAsJsonObject();
+                final String identifier = Key.namespaced(runtimeItem.get("name").getAsString());
+                final int id = runtimeItem.get("id").getAsInt();
                 bedrockItems.add(identifier);
                 if (id <= ProtocolConstants.LAST_BLOCK_ITEM_ID) {
                     this.bedrockBlockItems.add(identifier);
@@ -438,7 +442,10 @@ public class BedrockMappingData extends MappingDataBase {
                     this.bedrockMetaItems.add(identifier);
                 }
 
-                this.bedrockItems.put(identifier, SNBT.deserializeCompoundTag(itemEntry.toString()));
+                final JsonObject itemEntry = bedrockItemsJson.getAsJsonObject(identifier);
+                final CompoundTag properties = itemEntry == null ? new CompoundTag() : SNBT.deserializeCompoundTag(itemEntry.toString());
+                properties.putInt("id", id);
+                this.bedrockItems.put(identifier, properties);
             }
 
             final JsonObject bedrockItemTagsJson = this.readJson("bedrock/item_tags.json");
@@ -1081,6 +1088,10 @@ public class BedrockMappingData extends MappingDataBase {
 
     public BiMap<BlockState, Integer> getJavaBlockStates() {
         return this.javaBlockStates;
+    }
+
+    public BlockLightData getJavaBlockLightData() {
+        return this.javaBlockLightData;
     }
 
     public Set<BedrockBlockState> getBedrockBlockStates() {

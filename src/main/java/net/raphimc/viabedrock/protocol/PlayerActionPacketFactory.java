@@ -43,6 +43,12 @@ public final class PlayerActionPacketFactory {
         startItemUseOn.sendToServer(BedrockProtocol.class);
     }
 
+    public static void sendCursorDrag(final UserConnection user, final boolean dragging) {
+        final PacketWrapper packet = PacketWrapper.create(ServerboundBedrockPackets.CURSOR_ITEM_DRAG, user);
+        packet.write(Types.BYTE, (byte) (dragging ? 0 : 1));
+        packet.sendToServer(BedrockProtocol.class);
+    }
+
     public static void sendBedrockInventoryRequest(final UserConnection user, final ItemStackRequestInfo[] info) {
         final PacketWrapper inventoryRequest = PacketWrapper.create(ServerboundBedrockPackets.ITEM_STACK_REQUEST, user);
         inventoryRequest.write(InventoryTypes.ITEM_STACK_REQUESTS, info);

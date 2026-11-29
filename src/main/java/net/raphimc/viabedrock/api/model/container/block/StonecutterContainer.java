@@ -30,6 +30,7 @@ import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
+import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.TextProcessingEventOrigin;
@@ -42,6 +43,7 @@ import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestSlotInfo;
 import net.raphimc.viabedrock.protocol.model.recipe.ShapelessRecipe;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.*;
+import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -84,25 +86,9 @@ public class StonecutterContainer extends Container {
     }
 
     @Override
-    public BedrockItem getItem(final int bedrockSlot) {
-        if (bedrockSlot == 3) {
-            return this.items[0];
-        } else if (bedrockSlot == 50) {
-            return this.items[1];
-        } else {
-            throw new IllegalArgumentException("Bedrock Slot out of bounds for stonecutter (getItem): " + bedrockSlot);
-        }
-    }
-
-    @Override
-    public boolean setItem(final int bedrockSlot, final BedrockItem item) {
-        if (bedrockSlot == 3) {
-            return super.setItem(0, item);
-        } else if (bedrockSlot == 50) {
-            return super.setItem(1, item);
-        } else {
-            throw new IllegalArgumentException("Bedrock Slot out of bounds for stonecutter (setItem): " + bedrockSlot);
-        }
+    protected int storageSlot(final int bedrockSlot) {
+        final int slot = this.javaSlot(bedrockSlot);
+        return this.bedrockSlot(slot) == bedrockSlot ? slot : -1;
     }
 
     @Override
@@ -119,7 +105,7 @@ public class StonecutterContainer extends Container {
             return result;
         }
 
-        if (this.currentRecipes.isEmpty()) {
+        if (this.selectedRecipe < 0 || this.selectedRecipe >= this.currentRecipes.size()) {
             return result;
         }
 
@@ -167,7 +153,7 @@ public class StonecutterContainer extends Container {
                 new ItemStackRequestSlotInfo(
                         this.getFullContainerName(3),
                         (byte) 3,
-                        sourceItem.netId()
+                        sourceItem.netIdOrZero()
                 )
         ));
         actions.add(new ItemStackRequestAction.TakeAction(
@@ -191,13 +177,13 @@ public class StonecutterContainer extends Container {
                 TextProcessingEventOrigin.unknown
         );
 
-        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers)); // Store the request to track it later
-        PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[]{request});
-
         inventoryTracker.getHudContainer().setItem(0, resultItem); // Update cursor to the crafted item
         final BedrockItem newSrc = sourceItem.copy();
         newSrc.setAmount(sourceItem.amount() - 1);
         this.setItem(3, newSrc);
+
+        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers));
+        PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user, new ItemStackRequestInfo[] {request});
 
         PacketFactory.sendJavaContainerSetContent(user, this);
 
@@ -207,9 +193,19 @@ public class StonecutterContainer extends Container {
 
     @Override
     public boolean handleButtonClick(final int button) {
+        if (!this.selectRecipe(button)) {
+            return false;
+        }
+        final PacketWrapper packet = PacketWrapper.create(ServerboundBedrockPackets.STONECUTTER_SET_RECIPE, this.user);
+        packet.write(Types.BYTE, this.containerId());
+        packet.write(BedrockTypes.VAR_INT, button);
+        packet.sendToServer(BedrockProtocol.class);
+        return true;
+    }
+
+    public boolean selectRecipe(final int button) {
         this.updateRecipeData(this.getItem(3));
-        if (button >= this.currentRecipes.size()) {
-            ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Invalid recipe button clicked in stonecutter: " + button);
+        if (button < 0 || button >= this.currentRecipes.size()) {
             return false;
         }
 
@@ -249,7 +245,7 @@ public class StonecutterContainer extends Container {
             switch (craftingData.type()) {
                 case SHAPELESS -> {
                     final ShapelessRecipe recipe = (ShapelessRecipe) craftingData.recipe();
-                    if (recipe.getIngredients().get(0).matchesItem(this.user, item)) {
+                    if (!recipe.getIngredients().isEmpty() && recipe.getIngredients().get(0).matchesItem(this.user, item)) {
                         this.currentRecipes.add(craftingData);
                     }
                 }

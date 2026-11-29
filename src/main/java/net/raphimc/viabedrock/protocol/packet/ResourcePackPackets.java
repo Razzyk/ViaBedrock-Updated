@@ -18,6 +18,8 @@
 package net.raphimc.viabedrock.protocol.packet;
 
 import com.viaversion.viaversion.api.Via;
+import com.viaversion.viaversion.api.connection.StorableObject;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.protocol.remapper.PacketHandler;
@@ -31,24 +33,35 @@ import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
-import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PackType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ResourcePackResponse;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ResourcePackAction;
 import net.raphimc.viabedrock.protocol.model.Experiment;
 import net.raphimc.viabedrock.protocol.provider.ResourcePackProvider;
+import net.raphimc.viabedrock.protocol.rewriter.ResourcePackRewriter;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackDownloadTracker;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackLoadStateTracker;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
+import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.logging.Level;
 
 public final class ResourcePackPackets {
+
+    private static final UUID CONSENT_ID = UUID.nameUUIDFromBytes("viabedrock:pack_consent".getBytes(StandardCharsets.UTF_8));
 
     public static void register(final BedrockProtocol protocol) {
         protocol.registerClientboundTransition(ClientboundBedrockPackets.RESOURCE_PACKS_INFO,
@@ -70,7 +83,7 @@ public final class ResourcePackPackets {
                     final String version = wrapper.read(BedrockTypes.STRING); // pack version
                     wrapper.read(BedrockTypes.UNSIGNED_LONG_LE); // pack size
                     final byte[] contentKey = wrapper.read(BedrockTypes.BYTE_ARRAY); // content key
-                    wrapper.read(BedrockTypes.STRING); // subpack names
+                    final String subpack = wrapper.read(BedrockTypes.STRING); // subpack name
                     final String contentId = wrapper.read(BedrockTypes.STRING); // content identity
                     wrapper.read(Types.BOOLEAN); // has scripts
                     wrapper.read(Types.BOOLEAN); // is addon pack
@@ -83,17 +96,17 @@ public final class ResourcePackPackets {
                         }
                     } catch (final MalformedURLException ignored) {
                     }
-                    infos[i] = new ResourcePackLoadStateTracker.Info(new ResourcePack.Key(id, version), contentKey, contentId, cdnUrl);
+                    infos[i] = new ResourcePackLoadStateTracker.Info(new ResourcePack.Key(id, version), contentKey, contentId, cdnUrl, subpack);
                 }
                 wrapper.user().put(new ResourcePackLoadStateTracker(wrapper.user(), infos));
 
                 if (ViaBedrock.getConfig().shouldTranslateResourcePacks() && wrapper.user().getProtocolInfo().protocolVersion().newerThanOrEqualTo(ProtocolConstants.JAVA_VERSION)) {
-                    final UUID httpToken = UUID.randomUUID();
-                    ViaBedrock.getResourcePackServer().addConnection(httpToken, wrapper.user());
-
-                    wrapper.write(Types.UUID, UUID.randomUUID()); // id
-                    wrapper.write(Types.STRING, ViaBedrock.getResourcePackServer().getUrl() + "?token=" + httpToken); // url
-                    wrapper.write(Types.STRING, ""); // hash
+                    final byte[] consentPack = ResourcePackRewriter.consentPack();
+                    final UUID httpToken = ViaBedrock.getResourcePackServer().addPack(wrapper.user(), consentPack);
+                    wrapper.user().put(new JavaPackSession(httpToken));
+                    wrapper.write(Types.UUID, CONSENT_ID); // id
+                    wrapper.write(Types.STRING, packUrl(httpToken)); // url
+                    wrapper.write(Types.STRING, sha1(consentPack)); // hash
                     wrapper.write(Types.BOOLEAN, false); // required
                     wrapper.write(Types.OPTIONAL_TAG, TextUtil.stringToNbt(
                         "\n§aIf you press 'Yes', the resource packs will be downloaded and converted to the Java Edition format. "
@@ -102,10 +115,7 @@ public final class ResourcePackPackets {
                     ); // prompt
                 } else {
                     wrapper.cancel();
-                    final PacketWrapper resourcePack = PacketWrapper.create(ServerboundConfigurationPackets1_21_9.RESOURCE_PACK, wrapper.user());
-                    resourcePack.write(Types.UUID, UUID.randomUUID()); // id
-                    resourcePack.write(Types.VAR_INT, ResourcePackAction.DECLINED.ordinal()); // action
-                    resourcePack.sendToServer(BedrockProtocol.class, false);
+                    sendBedrockResponse(wrapper.user(), ResourcePackResponse.DownloadingFinished, "downloadingfinished");
                 }
             }, State.PLAY, (PacketHandler) PacketWrapper::cancel // Bedrock client ignores resource packs after the initial info packet
         );
@@ -115,10 +125,11 @@ public final class ResourcePackPackets {
             if (loadStateTracker != null) {
                 wrapper.read(Types.BOOLEAN); // resource pack required
                 final ResourcePack.Key[] keys = new ResourcePack.Key[wrapper.read(BedrockTypes.UNSIGNED_VAR_INT)]; // resource packs size
+                final String[] subpacks = new String[keys.length];
                 for (int i = 0; i < keys.length; i++) {
                     final UUID id = UUID.fromString(wrapper.read(BedrockTypes.STRING)); // id
                     final String version = wrapper.read(BedrockTypes.STRING); // version
-                    wrapper.read(BedrockTypes.STRING); // subpack name
+                    subpacks[i] = wrapper.read(BedrockTypes.STRING); // subpack name
                     keys[i] = new ResourcePack.Key(id, version);
                 }
                 wrapper.read(BedrockTypes.STRING); // base game version
@@ -133,7 +144,12 @@ public final class ResourcePackPackets {
 
                 loadStateTracker.loadUnrequestedResourcePacks(keys);
                 final List<ResourcePack> resourcePacks = new ArrayList<>();
-                for (ResourcePack.Key key : keys) {
+                final Set<ResourcePack.Key> seen = new HashSet<>();
+                for (int i = 0; i < keys.length; i++) {
+                    final ResourcePack.Key key = keys[i];
+                    if (!seen.add(key)) {
+                        continue;
+                    }
                     final ResourcePack resourcePack = loadStateTracker.getResourcePack(key);
                     if (resourcePack != null) {
                         final ResourcePackLoadStateTracker.Info info = loadStateTracker.getRequest(key);
@@ -145,19 +161,34 @@ public final class ResourcePackPackets {
                                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to save resource pack: " + resourcePack.key(), e);
                             }
                         }
-                        resourcePacks.add(resourcePack);
+                        final String subpack = subpacks[i].isEmpty() && info != null ? info.subpack() : subpacks[i];
+                        resourcePacks.add(resourcePack.selectSubpack(subpack));
                     } else {
                         ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing resource pack: " + key);
+                    }
+                }
+                for (int i = 0; i < resourcePacks.size(); i++) {
+                    for (ResourcePack.Key dependency : resourcePacks.get(i).dependencies()) {
+                        if (seen.add(dependency)) {
+                            loadStateTracker.loadUnrequestedResourcePacks(new ResourcePack.Key[] {dependency});
+                            final ResourcePack pack = loadStateTracker.getResourcePack(dependency);
+                            if (pack != null) {
+                                resourcePacks.add(pack);
+                            } else {
+                                ViaBedrock.getPlatform().getLogger().warning("Missing resource pack dependency: " + dependency);
+                            }
+                        }
                     }
                 }
                 wrapper.user().put(new ResourcePackStorage(resourcePacks));
             }
 
-            if (loadStateTracker == null || !loadStateTracker.hasJavaClientAccepted()) {
-                final PacketWrapper resourcePackClientResponse = wrapper.create(ServerboundBedrockPackets.RESOURCE_PACK_CLIENT_RESPONSE);
-                resourcePackClientResponse.write(BedrockTypes.UNSIGNED_VAR_INT, ResourcePackResponse.ResourcePackStackFinished.getValue()); // status
-                resourcePackClientResponse.write(BedrockTypes.STRING, "resourcepackstackfinished"); // #blameMojang
-                resourcePackClientResponse.sendToServer(BedrockProtocol.class);
+            final UserConnection user = wrapper.user();
+            final JavaPackSession javaSession = user.get(JavaPackSession.class);
+            if (loadStateTracker == null || !loadStateTracker.hasJavaClientAccepted() || javaSession == null) {
+                sendBedrockResponse(user, ResourcePackResponse.ResourcePackStackFinished, "resourcepackstackfinished");
+            } else {
+                prepareJavaPack(user, javaSession, user.get(ResourcePackStorage.class));
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.RESOURCE_PACK_DATA_INFO, null, wrapper -> {
@@ -167,10 +198,10 @@ public final class ResourcePackPackets {
             wrapper.read(BedrockTypes.UNSIGNED_INT_LE); // number of chunks (Ignored by the Bedrock client)
             final long size = wrapper.read(BedrockTypes.UNSIGNED_LONG_LE); // file size
             final byte[] hash = wrapper.read(BedrockTypes.BYTE_ARRAY); // file hash
-            final boolean premium = wrapper.read(Types.BOOLEAN); // is premium pack
-            final PackType type = PackType.getByValue(wrapper.read(Types.UNSIGNED_BYTE), PackType.Invalid); // pack type
+            wrapper.read(Types.BOOLEAN); // is premium pack
+            wrapper.read(Types.UNSIGNED_BYTE); // pack type
 
-            final ResourcePackDownloadTracker.Download download = wrapper.user().get(ResourcePackDownloadTracker.class).add(key, size, chunkSize, hash, premium, type);
+            final ResourcePackDownloadTracker.Download download = wrapper.user().get(ResourcePackDownloadTracker.class).add(key, size, chunkSize, hash);
             for (long chunk = 0; chunk < download.receivedChunks().length; chunk++) {
                 final PacketWrapper resourcePackChunkRequest = wrapper.create(ServerboundBedrockPackets.RESOURCE_PACK_CHUNK_REQUEST);
                 resourcePackChunkRequest.write(BedrockTypes.STRING, key); // resource name
@@ -187,70 +218,141 @@ public final class ResourcePackPackets {
 
             final ResourcePackDownloadTracker downloadTracker = wrapper.user().get(ResourcePackDownloadTracker.class);
             final ResourcePackDownloadTracker.Download download = downloadTracker.get(key);
-            if (download != null) {
-                ViaBedrock.getPlatform().getLogger().log(Level.INFO, "Downloading resource pack chunk " + chunk + "/" + download.chunkSize() + " for " + key);
+            final ResourcePackLoadStateTracker tracker = wrapper.user().get(ResourcePackLoadStateTracker.class);
+            if (download == null || tracker == null) {
+                return;
+            }
+            try {
                 final ResourcePack resourcePack = download.processDataChunk(chunk, data);
                 if (resourcePack != null) {
                     downloadTracker.remove(key);
-                    if (download.type() == PackType.Resources) {
-                        final ResourcePackLoadStateTracker loadStateTracker = wrapper.user().get(ResourcePackLoadStateTracker.class);
-                        if (loadStateTracker != null) {
-                            loadStateTracker.addRemoteResourcePack(resourcePack);
-                        }
+                    if (!key.equals(resourcePack.key().toString()) && !key.equalsIgnoreCase(resourcePack.id().toString())) {
+                        throw new IllegalStateException("Downloaded pack key does not match " + key);
                     }
+                    tracker.addRemoteResourcePack(resourcePack);
                 }
-            } else {
-                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received RESOURCE_PACK_CHUNK_DATA for unknown pack: " + key);
+            } catch (final RuntimeException e) {
+                downloadTracker.remove(key);
+                tracker.fail(e);
             }
         });
 
         protocol.registerServerboundTransition(ServerboundConfigurationPackets1_21_9.RESOURCE_PACK, ServerboundBedrockPackets.RESOURCE_PACK_CLIENT_RESPONSE, wrapper -> {
-            wrapper.read(Types.UUID); // id
+            wrapper.cancel();
+            final UUID id = wrapper.read(Types.UUID); // id
             final ResourcePackAction action = ResourcePackAction.values()[wrapper.read(Types.VAR_INT)]; // action
-            switch (action) {
-                case SUCCESSFULLY_LOADED -> {
-                    final ResourcePackStorage resourcePackStorage = wrapper.user().get(ResourcePackStorage.class);
-                    if (resourcePackStorage != null) {
-                        resourcePackStorage.setLoadedOnJavaClient();
-                    }
-                    wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, ResourcePackResponse.ResourcePackStackFinished.getValue()); // status
-                    wrapper.write(BedrockTypes.STRING, "resourcepackstackfinished"); // #blameMojang
+            final UserConnection user = wrapper.user();
+            final JavaPackSession session = user.get(JavaPackSession.class);
+            if (session == null) {
+                return;
+            }
+            if (id.equals(CONSENT_ID)) {
+                handleConsent(user, session, action);
+            } else if (id.equals(session.packId) && action != ResourcePackAction.ACCEPTED && action != ResourcePackAction.DOWNLOADED) {
+                if (action == ResourcePackAction.SUCCESSFULLY_LOADED) {
+                    user.get(ResourcePackStorage.class).setLoadedOnJavaClient();
+                } else {
+                    ViaBedrock.getPlatform().getLogger().warning("Java resource pack failed to load: " + action);
                 }
-                case FAILED_DOWNLOAD, FAILED_RELOAD, DISCARDED -> {
-                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Client resource pack download/load failed");
-                    wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, ResourcePackResponse.ResourcePackStackFinished.getValue()); // status
-                    wrapper.write(BedrockTypes.STRING, "resourcepackstackfinished"); // #blameMojang
-                }
-                case DECLINED, INVALID_URL -> {
-                    wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, ResourcePackResponse.DownloadingFinished.getValue()); // status
-                    wrapper.write(BedrockTypes.STRING, "downloadingfinished"); // #blameMojang
-                }
-                case ACCEPTED -> {
-                    final ResourcePackLoadStateTracker loadStateTracker = wrapper.user().get(ResourcePackLoadStateTracker.class);
-                    if (loadStateTracker != null) {
-                        wrapper.cancel();
-                        loadStateTracker.setJavaClientAccepted();
-                        loadStateTracker.loadRequestedResourcePacks().thenAccept(v -> {
-                            final PacketWrapper resourcePackClientResponse = PacketWrapper.create(ServerboundBedrockPackets.RESOURCE_PACK_CLIENT_RESPONSE, wrapper.user());
-                            resourcePackClientResponse.write(BedrockTypes.UNSIGNED_VAR_INT, ResourcePackResponse.DownloadingFinished.getValue()); // status
-                            resourcePackClientResponse.write(BedrockTypes.STRING, "downloadingfinished"); // #blameMojang
-                            resourcePackClientResponse.scheduleSendToServer(BedrockProtocol.class);
-                        }).exceptionally(e -> {
-                            BedrockProtocol.kickForIllegalState(wrapper.user(), "One of the server resource packs failed to load. Try again later or decline the resource packs.", e);
-                            return null;
-                        });
-                    } else {
-                        wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, ResourcePackResponse.DownloadingFinished.getValue()); // status
-                        wrapper.write(BedrockTypes.STRING, "downloadingfinished"); // #blameMojang
-                    }
-                }
-                case DOWNLOADED -> wrapper.cancel();
-                default -> throw new IllegalStateException("Unhandled ResourcePackAction: " + action);
+                ViaBedrock.getResourcePackServer().removePack(session.packToken);
+                user.remove(JavaPackSession.class);
+                sendBedrockResponse(user, ResourcePackResponse.ResourcePackStackFinished, "resourcepackstackfinished");
             }
         });
     }
 
+    private static void handleConsent(final UserConnection user, final JavaPackSession session, final ResourcePackAction action) {
+        if (action != ResourcePackAction.ACCEPTED && action != ResourcePackAction.DOWNLOADED) {
+            ViaBedrock.getResourcePackServer().removePack(session.consentToken);
+        }
+        if (session.consentAnswered || action == ResourcePackAction.DOWNLOADED) {
+            return;
+        }
+        session.consentAnswered = true;
+        final ResourcePackLoadStateTracker loadStateTracker = user.get(ResourcePackLoadStateTracker.class);
+        if (action != ResourcePackAction.ACCEPTED || loadStateTracker == null) {
+            user.remove(JavaPackSession.class);
+            sendBedrockResponse(user, ResourcePackResponse.DownloadingFinished, "downloadingfinished");
+            return;
+        }
+        loadStateTracker.setJavaClientAccepted();
+        loadStateTracker.loadRequestedResourcePacks().whenCompleteAsync((result, error) -> {
+            if (!user.getChannel().isActive()) {
+                return;
+            }
+            if (error != null) {
+                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to load server resource packs", error);
+                user.remove(JavaPackSession.class);
+            }
+            sendBedrockResponse(user, ResourcePackResponse.DownloadingFinished, "downloadingfinished");
+        }, user.getChannel().eventLoop());
+    }
+
+    private static void prepareJavaPack(final UserConnection user, final JavaPackSession session, final ResourcePackStorage storage) {
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return ResourcePackRewriter.bedrockToJava(storage).toZip();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CompletionException(e);
+            } catch (final IOException e) {
+                throw new CompletionException(e);
+            }
+        }).whenCompleteAsync((bytes, error) -> {
+            if (!user.getChannel().isActive()) {
+                return;
+            }
+            if (error != null) {
+                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to convert server resource packs", error);
+                user.remove(JavaPackSession.class);
+                sendBedrockResponse(user, ResourcePackResponse.ResourcePackStackFinished, "resourcepackstackfinished");
+                return;
+            }
+            final String hash = sha1(bytes);
+            session.packId = UUID.nameUUIDFromBytes(hash.getBytes(StandardCharsets.UTF_8));
+            session.packToken = ViaBedrock.getResourcePackServer().addPack(user, bytes);
+            final PacketWrapper push = PacketWrapper.create(ClientboundConfigurationPackets26_3.RESOURCE_PACK_PUSH, user);
+            push.write(Types.UUID, session.packId); // id
+            push.write(Types.STRING, packUrl(session.packToken)); // url
+            push.write(Types.STRING, hash); // hash
+            push.write(Types.BOOLEAN, false); // required
+            push.write(Types.OPTIONAL_TAG, null); // prompt
+            push.send(BedrockProtocol.class);
+        }, user.getChannel().eventLoop());
+    }
+
+    private static void sendBedrockResponse(final UserConnection user, final ResourcePackResponse status, final String name) {
+        final PacketWrapper response = PacketWrapper.create(ServerboundBedrockPackets.RESOURCE_PACK_CLIENT_RESPONSE, user);
+        response.write(BedrockTypes.UNSIGNED_VAR_INT, status.getValue()); // status
+        response.write(BedrockTypes.STRING, name); // status name
+        response.sendToServer(BedrockProtocol.class);
+    }
+
+    private static String packUrl(final UUID token) {
+        final String base = ViaBedrock.getResourcePackServer().getUrl();
+        return base + (base.contains("?") ? "&" : "?") + "token=" + token;
+    }
+
+    private static String sha1(final byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(bytes));
+        } catch (final NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private ResourcePackPackets() {
+    }
+
+    private static final class JavaPackSession implements StorableObject {
+        private final UUID consentToken;
+        private boolean consentAnswered;
+        private UUID packId;
+        private UUID packToken;
+
+        private JavaPackSession(final UUID consentToken) {
+            this.consentToken = consentToken;
+        }
     }
 
 }

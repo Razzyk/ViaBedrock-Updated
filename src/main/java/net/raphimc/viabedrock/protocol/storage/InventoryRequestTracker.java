@@ -19,12 +19,37 @@ package net.raphimc.viabedrock.protocol.storage;
 
 import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectOpenHashMap;
+import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.ComplexInventoryTransaction_Type;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InventorySourceFlags;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InventorySourceType;
+import net.raphimc.viabedrock.protocol.model.BedrockItem;
+import net.raphimc.viabedrock.protocol.model.inventory.BedrockInventoryTransaction;
+import net.raphimc.viabedrock.protocol.model.inventory.InventoryActionData;
+import net.raphimc.viabedrock.protocol.model.inventory.InventorySource;
+import net.raphimc.viabedrock.protocol.model.inventory.InventoryTransactionData;
+import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
+import net.raphimc.viabedrock.protocol.rewriter.InventoryTransactionRewriter;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 public class InventoryRequestTracker extends StoredObject {
 
-    Int2ObjectOpenHashMap<InventoryRequestStorage> requests = new Int2ObjectOpenHashMap<>();
-    int requestIdCounter = -1;
+    private final Int2ObjectOpenHashMap<List<SlotChange>> requests = new Int2ObjectOpenHashMap<>();
+    private final Queue<Runnable> queuedClicks = new ArrayDeque<>();
+    private int requestIdCounter = -1;
+    private boolean predicting;
 
     public InventoryRequestTracker(final UserConnection user) {
         super(user);
@@ -35,15 +60,119 @@ public class InventoryRequestTracker extends StoredObject {
     }
 
     public void addRequest(final InventoryRequestStorage info) {
-        this.requests.put(info.requestInfo().requestId(), info);
+        final int requestId = info.requestInfo().requestId();
+        this.requests.put(requestId, this.collectChanges(info));
+        this.user().getChannel().eventLoop().schedule(() -> {
+            if (this.user().getChannel().isActive()) {
+                this.finishRequest(requestId, false);
+            }
+        }, 5, TimeUnit.SECONDS);
     }
 
-    public InventoryRequestStorage getRequest(final int requestId) {
-        return this.requests.get(requestId);
+    public void sendLegacyTransaction(final InventoryRequestStorage info) {
+        final List<SlotChange> changes = this.collectChanges(info);
+        final List<InventoryActionData> actions = new ArrayList<>();
+        for (ItemStackRequestAction action : info.requestInfo().actions()) {
+            if (action instanceof ItemStackRequestAction.DropAction drop) {
+                final int slot = Byte.toUnsignedInt(drop.item().slot());
+                final Container source = this.user().get(InventoryTracker.class).getContainerFromName(drop.item().container(), slot);
+                for (SlotChange change : changes) {
+                    if (change.container == source && change.container.bedrockSlotForStoredSlot(change.slot) == slot) {
+                        final BedrockItem dropped = change.before.copy();
+                        dropped.setAmount(drop.count());
+                        actions.add(new InventoryActionData(
+                            new InventorySource(InventorySourceType.World_Interaction, ContainerID.CONTAINER_ID_NONE.getValue(), InventorySourceFlags.No_Flag),
+                            0, BedrockItem.empty(), dropped));
+                        break;
+                    }
+                }
+            }
+        }
+        for (SlotChange change : changes) {
+            final InventorySource source = new InventorySource(InventorySourceType.Container_Inventory, change.container.containerId(), InventorySourceFlags.No_Flag);
+            actions.add(new InventoryActionData(source, change.container.bedrockSlotForStoredSlot(change.slot), change.before, change.predicted));
+        }
+        if (!actions.isEmpty()) {
+            final BedrockInventoryTransaction transaction = new BedrockInventoryTransaction(0, null, actions,
+                ComplexInventoryTransaction_Type.NormalTransaction, new InventoryTransactionData.NormalTransactionData());
+            final PacketWrapper packet = PacketWrapper.create(ServerboundBedrockPackets.INVENTORY_TRANSACTION, this.user());
+            packet.write(this.user().get(InventoryTransactionRewriter.class).getInventoryTransactionType(), transaction);
+            packet.sendToServer(BedrockProtocol.class);
+        }
     }
 
-    public void removeRequest(final int requestId) {
-        this.requests.remove(requestId);
+    private List<SlotChange> collectChanges(final InventoryRequestStorage info) {
+        final InventoryTracker inventory = this.user().get(InventoryTracker.class);
+        final List<SlotChange> changes = new ArrayList<>();
+        final Set<Container> recorded = new HashSet<>();
+        this.recordChanges(changes, inventory.getHudContainer(), info.prevCursorContainer());
+        recorded.add(inventory.getHudContainer());
+        for (Container snapshot : info.prevContainers()) {
+            final Container live = inventory.getContainerClientbound(snapshot.containerId(), null, null);
+            if (live != null && recorded.add(live)) {
+                this.recordChanges(changes, live, snapshot);
+            }
+        }
+        return changes;
+    }
+
+    private void recordChanges(final List<SlotChange> changes, final Container live, final Container snapshot) {
+        for (int slot = 0; slot < Math.min(live.size(), snapshot.size()); slot++) {
+            final BedrockItem before = snapshot.getStoredItem(slot);
+            final BedrockItem predicted = live.getStoredItem(slot);
+            if (before != predicted) {
+                changes.add(new SlotChange(live, slot, before, predicted));
+            }
+        }
+    }
+
+    public boolean hasRequest(final int requestId) {
+        return this.requests.containsKey(requestId);
+    }
+
+    public void finishRequest(final int requestId, final boolean accepted) {
+        final List<SlotChange> changes = this.requests.remove(requestId);
+        if (changes == null) {
+            return;
+        }
+        if (!accepted) {
+            this.queuedClicks.clear();
+            final InventoryTracker inventory = this.user().get(InventoryTracker.class);
+            for (SlotChange change : changes) {
+                if (inventory.getContainerClientbound(change.container.containerId(), null, null) == change.container
+                    && change.container.getStoredItem(change.slot) == change.predicted) {
+                    change.container.setStoredItem(change.slot, change.before);
+                }
+            }
+            inventory.resyncJavaInventory();
+        }
+        while (this.requests.isEmpty() && !this.queuedClicks.isEmpty()) {
+            this.runClick(this.queuedClicks.remove());
+        }
+    }
+
+    public void queueClick(final Runnable click) {
+        if (this.requests.isEmpty()) {
+            this.runClick(click);
+        } else if (this.queuedClicks.size() < 32) {
+            this.queuedClicks.add(click);
+        }
+    }
+
+    public boolean isPredicting() {
+        return this.predicting;
+    }
+
+    private void runClick(final Runnable click) {
+        this.predicting = true;
+        try {
+            click.run();
+        } finally {
+            this.predicting = false;
+        }
+    }
+
+    private record SlotChange(Container container, int slot, BedrockItem before, BedrockItem predicted) {
     }
 
 }

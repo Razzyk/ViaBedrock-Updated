@@ -28,6 +28,7 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.recipe.ItemDescriptor;
 import net.raphimc.viabedrock.protocol.model.recipe.ShapedRecipe;
@@ -36,7 +37,9 @@ import net.raphimc.viabedrock.protocol.model.recipe.SmithingRecipe;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class CraftingDataTracker extends StoredObject {
 
@@ -50,12 +53,21 @@ public class CraftingDataTracker extends StoredObject {
         return this.craftingDataList;
     }
 
-    public void updateCraftingDataList(final List<CraftingDataStorage> craftingDataList) {
-        this.craftingDataList = craftingDataList;
+    public void updateCraftingDataList(final List<CraftingDataStorage> recipes, final boolean clear) {
+        final Map<Integer, CraftingDataStorage> byId = new LinkedHashMap<>();
+        if (!clear) {
+            for (CraftingDataStorage recipe : this.craftingDataList) {
+                byId.put(recipe.networkId(), recipe);
+            }
+        }
+        for (CraftingDataStorage recipe : recipes) {
+            byId.put(recipe.networkId(), recipe);
+        }
+        this.craftingDataList = List.copyOf(byId.values());
     }
 
-    // TODO: Allow matching in 2x2 grid
     public CraftingDataStorage getRecipeData(final Container container, final String tag) {
+        final int gridSize = container.type() == ContainerType.HUD ? 2 : 3;
         for (CraftingDataStorage craftingData : this.getCraftingDataList()) {
             if (craftingData.recipe() == null || !craftingData.recipe().getRecipeTag().equals(tag)) {
                 continue;
@@ -63,12 +75,12 @@ public class CraftingDataTracker extends StoredObject {
 
             switch (craftingData.type()) {
                 case SHAPELESS -> {
-                    if (this.matchShapelessRecipe(container, (ShapelessRecipe) craftingData.recipe())) {
+                    if (this.matchShapelessRecipe(container, (ShapelessRecipe) craftingData.recipe(), gridSize)) {
                         return craftingData;
                     }
                 }
                 case SHAPED -> {
-                    if (this.matchShapedRecipe(container, (ShapedRecipe) craftingData.recipe())) {
+                    if (this.matchShapedRecipe(container, (ShapedRecipe) craftingData.recipe(), gridSize)) {
                         return craftingData;
                     }
                 }
@@ -92,8 +104,8 @@ public class CraftingDataTracker extends StoredObject {
         return null;
     }
 
-    private boolean matchShapelessRecipe(final Container container, final ShapelessRecipe recipe) {
-        final boolean[] used = new boolean[9];
+    private boolean matchShapelessRecipe(final Container container, final ShapelessRecipe recipe, final int gridSize) {
+        final boolean[] used = new boolean[gridSize * gridSize];
         for (ItemDescriptor descriptor : recipe.getIngredients()) {
             if (!this.findMatchingSlot(container, descriptor, used)) {
                 return false;
@@ -102,13 +114,13 @@ public class CraftingDataTracker extends StoredObject {
         return this.noExtraItems(container, used);
     }
 
-    private boolean matchShapedRecipe(final Container container, final ShapedRecipe recipe) {
+    private boolean matchShapedRecipe(final Container container, final ShapedRecipe recipe, final int gridSize) {
         final int height = recipe.getPattern().length;
         final int width = recipe.getPattern()[0].length;
 
-        for (int startY = 0; startY <= 3 - height; startY++) {
-            for (int startX = 0; startX <= 3 - width; startX++) {
-                if (this.checkPattern(container, recipe, startX, startY) && this.noExtraItemsOutsidePattern(container, startX, startY, width, height)) {
+        for (int startY = 0; startY <= gridSize - height; startY++) {
+            for (int startX = 0; startX <= gridSize - width; startX++) {
+                if (this.checkPattern(container, recipe, startX, startY, gridSize) && this.noExtraItemsOutsidePattern(container, startX, startY, width, height, gridSize)) {
                     return true;
                 }
             }
@@ -117,7 +129,7 @@ public class CraftingDataTracker extends StoredObject {
     }
 
     private boolean findMatchingSlot(final Container container, final ItemDescriptor descriptor, final boolean[] used) {
-        for (int slot = 0; slot < 9; slot++) {
+        for (int slot = 0; slot < used.length; slot++) {
             if (used[slot]) {
                 continue;
             }
@@ -132,7 +144,7 @@ public class CraftingDataTracker extends StoredObject {
     }
 
     private boolean noExtraItems(final Container container, final boolean[] used) {
-        for (int slot = 0; slot < 9; slot++) {
+        for (int slot = 0; slot < used.length; slot++) {
             final int inputSlot = container.bedrockSlot(slot + 1);
             if (!used[slot] && !container.getItem(inputSlot).isEmpty()) {
                 return false;
@@ -141,14 +153,14 @@ public class CraftingDataTracker extends StoredObject {
         return true;
     }
 
-    private boolean checkPattern(final Container container, final ShapedRecipe recipe, final int startX, final int startY) {
+    private boolean checkPattern(final Container container, final ShapedRecipe recipe, final int startX, final int startY, final int gridSize) {
         final int height = recipe.getPattern().length;
         final int width = recipe.getPattern()[0].length;
 
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
                 final ItemDescriptor descriptor = recipe.getPattern()[y][x];
-                final BedrockItem item = container.getItem(container.bedrockSlot((startY + y) * 3 + (startX + x) + 1));
+                final BedrockItem item = container.getItem(container.bedrockSlot((startY + y) * gridSize + (startX + x) + 1));
                 if (!descriptor.matchesItem(this.user(), item)) {
                     return false;
                 }
@@ -157,13 +169,13 @@ public class CraftingDataTracker extends StoredObject {
         return true;
     }
 
-    private boolean noExtraItemsOutsidePattern(final Container container, final int startX, final int startY, final int width, final int height) {
-        for (int gx = 0; gx < 3; gx++) {
-            for (int gy = 0; gy < 3; gy++) {
+    private boolean noExtraItemsOutsidePattern(final Container container, final int startX, final int startY, final int width, final int height, final int gridSize) {
+        for (int gx = 0; gx < gridSize; gx++) {
+            for (int gy = 0; gy < gridSize; gy++) {
                 if (gx >= startX && gx < startX + width && gy >= startY && gy < startY + height) {
                     continue;
                 }
-                if (!container.getItem(container.bedrockSlot(gy * 3 + gx + 1)).isEmpty()) {
+                if (!container.getItem(container.bedrockSlot(gy * gridSize + gx + 1)).isEmpty()) {
                     return false;
                 }
             }
@@ -172,31 +184,30 @@ public class CraftingDataTracker extends StoredObject {
     }
 
     public void sendJavaUpdateRecipes(final UserConnection user) {
-        //TODO: Fix up this mess
-        if (this.craftingDataList.isEmpty()) {
-            ViaBedrock.getPlatform().getLogger().warning("No crafting data available to update.");
-            return;
-        }
         final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
 
+        final List<StonecuttingDisplay> displays = new ArrayList<>();
+        for (CraftingDataStorage entry : this.craftingDataList) {
+            if (!(entry.recipe() instanceof ShapelessRecipe recipe) || !recipe.getRecipeTag().equals("stonecutter")
+                || recipe.getIngredients().isEmpty() || recipe.getResults().isEmpty()) {
+                continue;
+            }
+            final ItemDescriptor ingredient = recipe.getIngredients().get(0);
+            final Integer bedrockId = ingredient instanceof ItemDescriptor.DeferredDescriptor named ? named.resolveItemId(user)
+                : ingredient instanceof ItemDescriptor.DefaultDescriptor numeric ? numeric.itemId() : null;
+            if (bedrockId != null) {
+                final int javaId = itemRewriter.javaItem(new BedrockItem(bedrockId)).identifier();
+                displays.add(new StonecuttingDisplay(javaId, itemRewriter.javaItem(recipe.getResults().get(0))));
+            }
+        }
         final PacketWrapper packet = PacketWrapper.create(ClientboundPackets26_3.UPDATE_RECIPES, user);
-        packet.write(Types.VAR_INT, 0); // Property Sets (Prefixed array) TODO: Sends registries e.g. furnace fuel, smithing template
-        final List<CraftingDataStorage> stonecutterList = this.craftingDataList.stream()
-                .filter(c -> c.recipe().getRecipeTag().equals("stonecutter"))
-                .filter(c -> c.recipe() instanceof ShapelessRecipe)
-                .toList();
-        packet.write(Types.VAR_INT, stonecutterList.size()); // Number of recipes
-        for (CraftingDataStorage craftingData : stonecutterList) {
-            //IDs
-            packet.write(Types.VAR_INT, 2); // Type (Size + 1)
-            final int bedrockId = ((ItemDescriptor.DefaultDescriptor) ((ShapelessRecipe) craftingData.recipe()).getIngredients().get(0)).itemId(); // TODO: clean
-            final int javaId = itemRewriter.javaItem(new BedrockItem(bedrockId)).identifier();
-            packet.write(Types.VAR_INT, javaId);
-
-            //Slot Display
-            final Item javaOutput = itemRewriter.javaItem(((ShapelessRecipe) craftingData.recipe()).getResults().get(0));
+        packet.write(Types.VAR_INT, 0); // property sets
+        packet.write(Types.VAR_INT, displays.size());
+        for (StonecuttingDisplay display : displays) {
+            packet.write(Types.VAR_INT, 2); // one item in the holder set
+            packet.write(Types.VAR_INT, display.ingredient());
             packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item_stack")); // Type
-            packet.write(VersionedTypes.V26_3.itemTemplate, javaOutput);
+            packet.write(VersionedTypes.V26_3.itemTemplate, display.result());
         }
 
         packet.send(BedrockProtocol.class);
@@ -220,6 +231,9 @@ public class CraftingDataTracker extends StoredObject {
         }
         packet.write(Types.BOOLEAN, false); //  Replace or Add
         packet.send(BedrockProtocol.class);
+    }
+
+    private record StonecuttingDisplay(int ingredient, Item result) {
     }
 
 }

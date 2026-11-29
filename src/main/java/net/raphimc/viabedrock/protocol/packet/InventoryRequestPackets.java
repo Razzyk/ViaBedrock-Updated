@@ -17,6 +17,9 @@
  */
 package net.raphimc.viabedrock.protocol.packet;
 
+import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.minecraft.item.Item;
+import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
@@ -24,16 +27,18 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.api.model.container.block.*;
-import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.GameMode;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
+import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.inventory.*;
 import net.raphimc.viabedrock.protocol.model.recipe.*;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.*;
+import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.protocol.types.InventoryTypes;
 
@@ -60,31 +65,26 @@ public final class InventoryRequestPackets {
                 wrapper.cancel();
                 return;
             }
-            if (!container.handleButtonClick(button)) {
-                if (container.type() != ContainerType.INVENTORY) {
-                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), inventoryTracker.getInventoryContainer());
+            wrapper.user().get(InventoryRequestTracker.class).queueClick(() -> {
+                if (inventoryTracker.getContainerServerbound((byte) containerId) == container
+                    && !container.handleButtonClick(button)) {
+                    inventoryTracker.resyncJavaInventory();
                 }
-                PacketFactory.sendJavaContainerSetContent(wrapper.user(), container);
-            }
+            });
         });
         protocol.registerServerbound(ServerboundPackets26_3.SET_BEACON, null, wrapper -> {
             wrapper.cancel();
 
-            int primaryPower = -1;
-            int secondaryPower = -1;
-
-            final boolean hasPrimary = wrapper.read(Types.BOOLEAN);
-            if (hasPrimary) {
-                primaryPower = wrapper.read(Types.VAR_INT);
-            }
-            final boolean hasSecondary = wrapper.read(Types.BOOLEAN);
-            if (hasSecondary) {
-                secondaryPower = wrapper.read(Types.VAR_INT);
-            }
+            final int primaryPower = wrapper.read(Types.BOOLEAN) ? wrapper.read(Types.VAR_INT) : -1;
+            final int secondaryPower = wrapper.read(Types.BOOLEAN) ? wrapper.read(Types.VAR_INT) : -1;
 
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             if (inventoryTracker.isContainerOpen() && inventoryTracker.getCurrentContainer() instanceof BeaconContainer beaconContainer) {
-                beaconContainer.updateEffects(primaryPower, secondaryPower);
+                wrapper.user().get(InventoryRequestTracker.class).queueClick(() -> {
+                    if (inventoryTracker.getCurrentContainer() == beaconContainer) {
+                        beaconContainer.updateEffects(primaryPower, secondaryPower);
+                    }
+                });
             }
         });
         protocol.registerServerbound(ServerboundPackets26_3.RENAME_ITEM, null, wrapper -> {
@@ -115,133 +115,81 @@ public final class InventoryRequestPackets {
             wrapper.write(Types.BOOLEAN, !state);
         });
 
+        protocol.registerClientbound(ClientboundBedrockPackets.STONECUTTER_SET_RECIPE, null, wrapper -> {
+            wrapper.cancel();
+            final long player = wrapper.read(BedrockTypes.VAR_LONG);
+            final byte containerId = wrapper.read(Types.BYTE);
+            final int index = wrapper.read(BedrockTypes.VAR_INT);
+            final Container container = wrapper.user().get(InventoryTracker.class).getCurrentContainer();
+            if (container instanceof StonecutterContainer stonecutter && stonecutter.containerId() == containerId
+                && player == wrapper.user().get(EntityTracker.class).getClientPlayer().uniqueId()) {
+                stonecutter.selectRecipe(index);
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.CREATIVE_CONTENT, null, wrapper -> {
+            wrapper.cancel();
+            final ItemRewriter items = wrapper.user().get(ItemRewriter.class);
+            final int groups = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+            for (int i = 0; i < groups; i++) {
+                wrapper.read(Types.UNSIGNED_BYTE); // category
+                wrapper.read(BedrockTypes.STRING); // name
+                wrapper.read(items.itemInstanceType()); // icon
+            }
+            final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+            final List<InventoryTracker.CreativeStack> creative = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                final int id = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+                final BedrockItem item = wrapper.read(items.itemInstanceType());
+                wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // group index
+                if (id != 0 && !item.isEmpty()) {
+                    final Item javaItem = items.javaItem(item);
+                    if (!javaItem.isEmpty()) {
+                        javaItem.setAmount(1);
+                        creative.add(new InventoryTracker.CreativeStack(id, item, javaItem));
+                    }
+                }
+            }
+            wrapper.user().get(InventoryTracker.class).setCreativeStacks(creative);
+        });
         protocol.registerClientbound(ClientboundBedrockPackets.CRAFTING_DATA, null, wrapper -> {
             wrapper.cancel();
             final CraftingDataTracker craftingDataTracker = wrapper.user().get(CraftingDataTracker.class);
             final ItemRewriter itemRewriter = wrapper.user().get(ItemRewriter.class);
 
             final List<CraftingDataStorage> recipes = new ArrayList<>();
-            final int craftingDataSize = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
-            for (int i = 0; i < craftingDataSize; i++) {
-                final RecipeType recipeType = RecipeType.getByValue(wrapper.read(BedrockTypes.VAR_INT));
-                if (recipeType == null) {
-                    ViaBedrock.getPlatform().getLogger().warning("Received unknown recipe type in crafting data");
-                    return;
-                }
-                switch (recipeType) {
-                    case SHAPELESS, USER_DATA_SHAPELESS, SHAPELESS_CHEMISTRY -> {
-                        final String recipeId = wrapper.read(BedrockTypes.STRING);
-                        final List<ItemDescriptor> ingredients = List.of(wrapper.read(InventoryTypes.ITEM_DESCRIPTORS));
-                        final List<BedrockItem> results = List.of(wrapper.read(itemRewriter.itemInstanceArrayType()));
-                        final UUID recipeUuid = wrapper.read(BedrockTypes.UUID);
-                        final String recipeTag = wrapper.read(BedrockTypes.STRING);
-                        final int priority = wrapper.read(BedrockTypes.VAR_INT);
-
-                        // TODO: Sync unlocking recipes
-                        if (recipeType == RecipeType.SHAPELESS || recipeType == RecipeType.USER_DATA_SHAPELESS) {
-                            final byte unlock = wrapper.read(Types.BYTE);
-                            if (unlock == 0) {
-                                wrapper.read(InventoryTypes.ITEM_DESCRIPTORS);
-                            }
+            final List<RecipeType> recipeTypes = List.of(RecipeType.SHAPED, RecipeType.SHAPELESS, RecipeType.MULTI,
+                RecipeType.USER_DATA_SHAPELESS, RecipeType.SHAPELESS_CHEMISTRY, RecipeType.SHAPED_CHEMISTRY,
+                RecipeType.SMITHING_TRANSFORM, RecipeType.SMITHING_TRIM);
+            for (RecipeType type : recipeTypes) {
+                final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+                for (int i = 0; i < count; i++) {
+                    final CraftingDataStorage recipe = switch (type) {
+                        case SHAPED, SHAPED_CHEMISTRY -> readShapedRecipe(wrapper, itemRewriter, type);
+                        case SHAPELESS, USER_DATA_SHAPELESS, SHAPELESS_CHEMISTRY -> readShapelessRecipe(wrapper, itemRewriter, type);
+                        case SMITHING_TRANSFORM, SMITHING_TRIM -> readSmithingRecipe(wrapper, itemRewriter, type);
+                        case MULTI -> {
+                            wrapper.read(BedrockTypes.UUID);
+                            wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+                            yield null;
                         }
-
-                        final int netId = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
-
-                        final CraftingDataStorage recipe = new CraftingDataStorage(
-                                recipeType,
-                                netId,
-                                new ShapelessRecipe(recipeId, recipeUuid, recipeTag, priority, ingredients, results)
-                        );
+                        default -> throw new IllegalStateException("Unexpected recipe type: " + type);
+                    };
+                    if (recipe != null) {
                         recipes.add(recipe);
-                    }
-                    case SHAPED, SHAPED_CHEMISTRY -> {
-                        final String recipeId = wrapper.read(BedrockTypes.STRING);
-                        final int width = wrapper.read(BedrockTypes.VAR_INT);
-                        final int height = wrapper.read(BedrockTypes.VAR_INT);
-                        final ItemDescriptor[][] ingredients = new ItemDescriptor[height][width];
-                        for (int row = 0; row < height; row++) {
-                            for (int col = 0; col < width; col++) {
-                                ingredients[row][col] = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
-                            }
-                        }
-
-                        final List<BedrockItem> results = List.of(wrapper.read(itemRewriter.itemInstanceArrayType()));
-                        final UUID recipeUuid = wrapper.read(BedrockTypes.UUID);
-                        final String recipeTag = wrapper.read(BedrockTypes.STRING);
-                        final int priority = wrapper.read(BedrockTypes.VAR_INT);
-                        final boolean assumeSymmetric = wrapper.read(Types.BOOLEAN);
-
-                        // TODO: Sync unlocking recipes
-                        if (recipeType == RecipeType.SHAPED) {
-                            final byte unlock = wrapper.read(Types.BYTE);
-                            if (unlock == 0) {
-                                wrapper.read(InventoryTypes.ITEM_DESCRIPTORS);
-                            }
-                        }
-
-                        final int netId = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
-
-                        final CraftingDataStorage recipe = new CraftingDataStorage(
-                                recipeType,
-                                netId,
-                                new ShapedRecipe(recipeId, recipeUuid, recipeTag, priority, ingredients, results, assumeSymmetric)
-                        );
-                        recipes.add(recipe);
-                    }
-                    case UNKNOWN_1, UNKNOWN_2 -> { // TODO: What is this for
-                        wrapper.read(BedrockTypes.VAR_INT);
-
-                        if (recipeType == RecipeType.UNKNOWN_2) {
-                            wrapper.read(BedrockTypes.VAR_INT);
-                        }
-
-                        wrapper.read(itemRewriter.itemInstanceType());
-
-                        wrapper.read(BedrockTypes.STRING);
-                    }
-                    case MULTI -> { // TODO: What is this for
-                        wrapper.read(BedrockTypes.UUID);
-                        wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
-                    }
-                    case SMITHING_TRANSFORM, SMITHING_TRIM -> {
-                        final String recipeId = wrapper.read(BedrockTypes.STRING);
-                        final ItemDescriptor template = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
-                        final ItemDescriptor base = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
-                        final ItemDescriptor addition = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
-                        BedrockItem result = BedrockItem.empty();
-                        if (recipeType == RecipeType.SMITHING_TRANSFORM) {
-                            result = wrapper.read(itemRewriter.itemInstanceType());
-                        }
-                        final String recipeTag = wrapper.read(BedrockTypes.STRING);
-                        final int netId = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
-
-                        final CraftingDataStorage recipe = new CraftingDataStorage(
-                                recipeType,
-                                netId,
-                                new SmithingRecipe(recipeId, UUID.nameUUIDFromBytes(recipeId.getBytes(StandardCharsets.UTF_8)), recipeTag, 0, template, base, addition, result)
-                        );
-                        recipes.add(recipe);
-                    }
-                    default -> {
-                        ViaBedrock.getPlatform().getLogger().warning("Received unsupported recipe type: " + recipeType);
-                        return;
                     }
                 }
             }
-            craftingDataTracker.updateCraftingDataList(recipes);
 
+            skipMixes(wrapper, 6); // potion mixes
+            skipMixes(wrapper, 3); // potion container mixes
+            final int reducers = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+            for (int i = 0; i < reducers; i++) {
+                wrapper.read(BedrockTypes.VAR_INT); // input item and aux value
+                skipMixes(wrapper, 2); // output item and count
+            }
+            final boolean clearRecipes = wrapper.read(Types.BOOLEAN);
+            craftingDataTracker.updateCraftingDataList(recipes, clearRecipes);
             craftingDataTracker.sendJavaUpdateRecipes(wrapper.user());
-            // Recipe book entries still need their ingredients and categories mapped.
-
-            wrapper.clearPacket();
-
-            // TODO: Potion Mixes
-
-            // TODO: Container Mixes
-
-            // TODO: Material Reducers
-
-            // TODO: Clear recipes
         });
         protocol.registerClientbound(ClientboundBedrockPackets.ITEM_STACK_RESPONSE, null, wrapper -> {
             wrapper.cancel();
@@ -252,61 +200,50 @@ public final class InventoryRequestPackets {
             // Resync the inventory content based on the response
             for (ItemStackResponseInfo info : infoList) {
 
-                final InventoryRequestStorage requestInfo = inventoryRequestTracker.getRequest(info.requestId());
-                if (requestInfo == null) {
-                    ViaBedrock.getPlatform().getLogger().warning("Received item stack response for unknown request ID: " + info.requestId());
+                if (!inventoryRequestTracker.hasRequest(info.requestId())) {
                     continue;
                 }
-                inventoryRequestTracker.removeRequest(info.requestId());
 
                 if (info.result() != ItemStackNetResult.Success) {
                     ViaBedrock.getPlatform().getLogger().warning("Received unsuccessful item stack response: " + info.result());
-                    inventoryTracker.getHudContainer().setItems(requestInfo.prevCursorContainer().getItems().clone());
-                    for (Container container : requestInfo.prevContainers()) {
-                        final Container newContainer = inventoryTracker.getContainerClientbound(container.containerId(), null, null);
-                        if (newContainer == null) {
-                            continue;
-                        }
-                        newContainer.setItems(container.getItems().clone());
-                        PacketFactory.sendJavaContainerSetContent(wrapper.user(), newContainer);  // Resync the container content on Java side
-                    }
+                    inventoryRequestTracker.finishRequest(info.requestId(), false);
                     continue;
                 }
 
-                //TODO: This is required for crafting so that the cursor item net id is updated properly
-                //TODO: Check that the items match the request, if not resync the container (We probably should do this anyway to be safe)
-                final List<Container> mismatchedContainers = new ArrayList<>();
+                boolean visibleChange = false;
                 for (ItemStackResponseContainerInfo containerInfo : info.containers()) {
                     for (ItemStackResponseSlotInfo slotInfo : containerInfo.slots()) {
-                        final Container container = inventoryTracker.getContainerFromName(containerInfo.containerName(), slotInfo.slot());
-                        if (container == null) {
-                            ViaBedrock.getPlatform().getLogger().warning("Received item stack response for unknown container: " + containerInfo.containerName());
+                        final int slot = Byte.toUnsignedInt(slotInfo.slot());
+                        final Container container = inventoryTracker.getContainerFromName(containerInfo.containerName(), slot);
+                        if (container == null || !container.hasBedrockSlot(slot)) {
                             continue;
                         }
 
-                        // Check if the item matches the expected item
-                        final BedrockItem expectedItem = container.getItem(slotInfo.slot());
+                        final BedrockItem expectedItem = container.getItem(slot);
                         if (expectedItem.isEmpty()) {
-                            continue; //TODO
+                            // A response carries a count and stack network ID. An inventory update supplies the item itself.
+                            continue;
                         }
-                        if (expectedItem.netId() == null || expectedItem.netId() != slotInfo.itemNetId() || expectedItem.amount() != slotInfo.amount()) {
-                            final BedrockItem newItem = expectedItem.copy();
-                            newItem.setNetId(slotInfo.itemNetId());
-                            newItem.setAmount(slotInfo.amount());
-                            container.setItem(slotInfo.slot(), newItem);
-                            if (container.getFullContainerName(slotInfo.slot()).name() != ContainerEnumName.CursorContainer) {
-                                mismatchedContainers.add(container);
-                            }
+                        final int amount = Byte.toUnsignedInt(slotInfo.amount());
+                        if (amount == 0) {
+                            container.setItem(slot, BedrockItem.empty());
+                            visibleChange = true;
+                        } else if (expectedItem.netId() == null || expectedItem.netId() != slotInfo.itemNetId() || expectedItem.amount() != amount) {
+                            final BedrockItem reconciled = expectedItem.copy();
+                            reconciled.setNetId(slotInfo.itemNetId());
+                            reconciled.setAmount(amount);
+                            container.setItem(slot, reconciled);
+                            visibleChange |= expectedItem.amount() != amount;
                         }
-                        // TODO:  Handle custom name and durability
                     }
                 }
 
-                for (Container container : mismatchedContainers) {
-                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), container);  // Resync the container content on Java side
+                if (visibleChange) {
+                    inventoryTracker.resyncJavaInventory();
+                } else {
+                    inventoryTracker.resyncJavaCursor();
                 }
-                // Force resync cursor
-                PacketFactory.sendJavaContainerSetContent(wrapper.user(), inventoryTracker.getInventoryContainer());
+                inventoryRequestTracker.finishRequest(info.requestId(), true);
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_SET_DATA, ClientboundPackets26_3.CONTAINER_SET_DATA, wrapper -> {
@@ -401,6 +338,140 @@ public final class InventoryRequestPackets {
 
             enchantmentContainer.setEnchantData(data);
         });
+    }
+
+    static void handleCreativeSlot(final UserConnection user, final short javaSlot, final Item requested) {
+        final InventoryTracker inventory = user.get(InventoryTracker.class);
+        final InventoryRequestTracker requests = user.get(InventoryRequestTracker.class);
+        requests.queueClick(() -> {
+            if (!applyCreativeSlot(user, inventory, requests, javaSlot, requested)) {
+                inventory.resyncJavaInventory();
+            }
+        });
+    }
+
+    private static boolean applyCreativeSlot(final UserConnection user, final InventoryTracker inventory,
+                                             final InventoryRequestTracker requests, final short javaSlot, final Item requested) {
+        if (inventory.getPendingCloseContainer() != null || user.get(EntityTracker.class).getClientPlayer().javaGameMode() != GameMode.CREATIVE
+            || !user.get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
+            return false;
+        }
+        final Container destination;
+        if (javaSlot >= 5 && javaSlot < 9) {
+            destination = inventory.getArmorContainer();
+        } else if (javaSlot >= 9 && javaSlot < 45) {
+            destination = inventory.getInventoryContainer();
+        } else if (javaSlot == 45) {
+            destination = inventory.getOffhandContainer();
+        } else if (javaSlot == -1 && !Item.isEmpty(requested)) {
+            destination = null;
+        } else {
+            return false;
+        }
+
+        final InventoryTracker.CreativeStack offered = Item.isEmpty(requested) ? null : inventory.findCreativeStack(requested);
+        if (!Item.isEmpty(requested) && (offered == null || requested.amount() > user.get(ItemRewriter.class).maxStackSize(offered.bedrockStack()))) {
+            return false;
+        }
+        final int slot = destination == null ? -1 : destination.bedrockSlot(javaSlot);
+        final BedrockItem oldItem = destination == null ? BedrockItem.empty() : destination.getItem(slot);
+        final List<Container> previous = destination == null ? List.of() : List.of(destination.copy());
+        final Container previousCursor = inventory.getHudContainer().copy();
+        final int requestId = requests.nextRequestId();
+        final List<ItemStackRequestAction> actions = new ArrayList<>();
+        if (!oldItem.isEmpty()) {
+            actions.add(new ItemStackRequestAction.DestroyAction(oldItem.amount(),
+                new ItemStackRequestSlotInfo(destination.getFullContainerName(slot), (byte) slot, oldItem.netIdOrZero())));
+        }
+        if (offered != null) {
+            actions.add(new ItemStackRequestAction.CraftCreativeAction(offered.id(), 1));
+            final ItemStackRequestSlotInfo output = new ItemStackRequestSlotInfo(
+                new FullContainerName(ContainerEnumName.CreatedOutputContainer, null), (byte) 50, requestId);
+            if (destination == null) {
+                actions.add(new ItemStackRequestAction.DropAction(requested.amount(), output, false));
+            } else {
+                actions.add(new ItemStackRequestAction.TakeAction(requested.amount(), output,
+                    new ItemStackRequestSlotInfo(destination.getFullContainerName(slot), (byte) slot, 0)));
+            }
+        }
+        if (actions.isEmpty()) {
+            return true;
+        }
+        if (destination != null) {
+            final BedrockItem replacement = offered == null ? BedrockItem.empty() : offered.bedrockStack().copy();
+            if (offered != null) {
+                replacement.setAmount(requested.amount());
+            }
+            destination.setItem(slot, replacement);
+        }
+        final ItemStackRequestInfo request = new ItemStackRequestInfo(requestId, actions, List.of(), TextProcessingEventOrigin.unknown);
+        requests.addRequest(new InventoryRequestStorage(request, 0, previousCursor, previous));
+        PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[] {request});
+        return true;
+    }
+
+    private static CraftingDataStorage readShapedRecipe(final PacketWrapper wrapper, final ItemRewriter items, final RecipeType type) {
+        final String id = wrapper.read(BedrockTypes.STRING);
+        final int width = wrapper.read(BedrockTypes.VAR_INT);
+        final int height = wrapper.read(BedrockTypes.VAR_INT);
+        final ItemDescriptor[] flat = wrapper.read(InventoryTypes.ITEM_DESCRIPTORS);
+        final List<BedrockItem> results = List.of(wrapper.read(items.itemInstanceArrayType()));
+        final UUID uuid = wrapper.read(BedrockTypes.UUID);
+        final String tag = wrapper.read(BedrockTypes.STRING);
+        final int priority = wrapper.read(BedrockTypes.VAR_INT);
+        final boolean symmetric = wrapper.read(Types.BOOLEAN);
+        skipUnlockRequirement(wrapper);
+        final int networkId = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+        if (width < 1 || height < 1 || (long) width * height != flat.length || results.isEmpty()) {
+            return null;
+        }
+        final ItemDescriptor[][] ingredients = new ItemDescriptor[height][width];
+        for (int row = 0; row < height; row++) {
+            System.arraycopy(flat, row * width, ingredients[row], 0, width);
+        }
+        return new CraftingDataStorage(type, networkId, new ShapedRecipe(id, uuid, tag, priority, ingredients, results, symmetric));
+    }
+
+    private static CraftingDataStorage readShapelessRecipe(final PacketWrapper wrapper, final ItemRewriter items, final RecipeType type) {
+        final String id = wrapper.read(BedrockTypes.STRING);
+        final List<ItemDescriptor> ingredients = List.of(wrapper.read(InventoryTypes.ITEM_DESCRIPTORS));
+        final List<BedrockItem> results = List.of(wrapper.read(items.itemInstanceArrayType()));
+        final UUID uuid = wrapper.read(BedrockTypes.UUID);
+        final String tag = wrapper.read(BedrockTypes.STRING);
+        final int priority = wrapper.read(BedrockTypes.VAR_INT);
+        skipUnlockRequirement(wrapper);
+        final int networkId = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+        return results.isEmpty() ? null : new CraftingDataStorage(type, networkId, new ShapelessRecipe(id, uuid, tag, priority, ingredients, results));
+    }
+
+    private static CraftingDataStorage readSmithingRecipe(final PacketWrapper wrapper, final ItemRewriter items, final RecipeType type) {
+        final String id = wrapper.read(BedrockTypes.STRING);
+        final ItemDescriptor template = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
+        final ItemDescriptor base = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
+        final ItemDescriptor addition = wrapper.read(InventoryTypes.ITEM_DESCRIPTOR_TYPE);
+        final BedrockItem result = type == RecipeType.SMITHING_TRANSFORM ? wrapper.read(items.itemInstanceType()) : BedrockItem.empty();
+        final String tag = wrapper.read(BedrockTypes.STRING);
+        final int networkId = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+        final UUID uuid = UUID.nameUUIDFromBytes(id.getBytes(StandardCharsets.UTF_8));
+        return new CraftingDataStorage(type, networkId, new SmithingRecipe(id, uuid, tag, 0, template, base, addition, result));
+    }
+
+    private static void skipUnlockRequirement(final PacketWrapper wrapper) {
+        if (wrapper.read(Types.BOOLEAN)) {
+            wrapper.read(BedrockTypes.VAR_INT); // context
+            if (wrapper.read(Types.BOOLEAN)) {
+                wrapper.read(InventoryTypes.ITEM_DESCRIPTORS);
+            }
+        }
+    }
+
+    private static void skipMixes(final PacketWrapper wrapper, final int fieldCount) {
+        final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+        for (int i = 0; i < count; i++) {
+            for (int field = 0; field < fieldCount; field++) {
+                wrapper.read(BedrockTypes.VAR_INT);
+            }
+        }
     }
 
     private InventoryRequestPackets() {
