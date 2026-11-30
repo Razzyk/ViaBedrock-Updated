@@ -1,5 +1,9 @@
 # ViaBedrock
 
+> **Updated port:** this fork tracks the Bedrock 1.26.60 / Minecraft 26.3 parity work.
+> See [PORT_NOTES.md](PORT_NOTES.md) for the full list of changes, build instructions and
+> pre-built downloads.
+
 ViaVersion addon to add support for Minecraft: Bedrock Edition servers.
 
 ViaBedrock aims to be as compatible and accurate as possible with the Minecraft: Bedrock Edition protocol.

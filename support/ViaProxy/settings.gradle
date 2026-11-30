@@ -1,0 +1,20 @@
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+plugins {
+    id "org.gradle.toolchains.foojay-resolver-convention" version "1.0.0"
+}
+
+rootProject.name = "ViaProxy"
+
+providers.gradleProperty("viabedrockSource").orNull?.with { source ->
+    includeBuild(source) {
+        dependencySubstitution {
+            substitute module("net.raphimc:ViaBedrock") using project(":")
+        }
+    }
+}

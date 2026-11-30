@@ -1,0 +1,235 @@
+diff --git a/build.gradle b/build.gradle
+index 3a920f7..0ef865c 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -59,6 +59,7 @@ repositories {
+ }
+ 
+ dependencies {
++    includeInJar platform("io.netty:netty-bom:4.2.21.Final")
+     includeInJar "com.viaversion:viaversion-common:5.12.3"
+     includeInJar "com.viaversion:viabackwards-common:5.12.3"
+     includeInJar "com.viaversion:viarewind-common:4.2.1-SNAPSHOT"
+@@ -92,13 +93,13 @@ dependencies {
+     includeInJar("net.raphimc.netminecraft:all:3.1.7") {
+         exclude group: "com.google.code.gson", module: "gson"
+     }
+-    includeInJar("io.netty:netty-codec-haproxy:4.2.19.Final") {
++    includeInJar("io.netty:netty-codec-haproxy") {
+         transitive = false
+     }
+-    includeInJar("io.netty:netty-handler-proxy:4.2.19.Final") {
++    includeInJar("io.netty:netty-handler-proxy") {
+         transitive = false
+     }
+-    includeInJar("io.netty:netty-codec-socks:4.2.19.Final") {
++    includeInJar("io.netty:netty-codec-socks") {
+         transitive = false
+     }
+     includeInJar("net.raphimc:MinecraftAuth:5.0.3-20260923.192703-2") {
+diff --git a/settings.gradle b/settings.gradle
+index e4c86bb..ee8a13b 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -10,3 +10,11 @@ plugins {
+ }
+ 
+ rootProject.name = "ViaProxy"
++
++providers.gradleProperty("viabedrockSource").orNull?.with { source ->
++    includeBuild(source) {
++        dependencySubstitution {
++            substitute module("net.raphimc:ViaBedrock") using project(":")
++        }
++    }
++}
+diff --git a/src/main/java/net/raphimc/viaproxy/proxy/client2proxy/Client2ProxyHandler.java b/src/main/java/net/raphimc/viaproxy/proxy/client2proxy/Client2ProxyHandler.java
+index f60d3a8..3695170 100644
+--- a/src/main/java/net/raphimc/viaproxy/proxy/client2proxy/Client2ProxyHandler.java
++++ b/src/main/java/net/raphimc/viaproxy/proxy/client2proxy/Client2ProxyHandler.java
+@@ -34,6 +34,9 @@ import net.raphimc.netminecraft.constants.ConnectionState;
+ import net.raphimc.netminecraft.constants.IntendedState;
+ import net.raphimc.netminecraft.packet.Packet;
+ import net.raphimc.netminecraft.packet.impl.handshaking.C2SHandshakingClientIntentionPacket;
++import net.raphimc.netminecraft.packet.impl.login.C2SLoginHelloPacket;
++import net.raphimc.viabedrock.protocol.storage.AuthData;
++import net.raphimc.viaproxy.saves.impl.accounts.BedrockAccount;
+ import net.raphimc.netminecraft.packet.impl.status.S2CStatusPongResponsePacket;
+ import net.raphimc.netminecraft.packet.impl.status.S2CStatusResponsePacket;
+ import net.raphimc.viabedrock.api.BedrockProtocolVersion;
+@@ -55,15 +58,21 @@ import net.raphimc.viaproxy.proxy.session.UserOptions;
+ import net.raphimc.viaproxy.proxy.util.*;
+ import net.raphimc.viaproxy.util.*;
+ import net.raphimc.viaproxy.util.logging.Logger;
++import net.raphimc.viaproxy.util.address.NetherNetLanAddress;
+ 
+ import java.net.InetSocketAddress;
+ import java.net.SocketAddress;
+ import java.util.List;
+ import java.util.function.Supplier;
++import java.util.function.Consumer;
++import java.util.concurrent.ScheduledFuture;
++import java.util.concurrent.TimeUnit;
+ 
+ public class Client2ProxyHandler extends SimpleChannelInboundHandler<Packet> {
+ 
+     private ProxyConnection proxyConnection;
++    private Consumer<C2SLoginHelloPacket> pendingIdentityLogin;
++    private ScheduledFuture<?> identityLoginTimeout;
+ 
+     @Override
+     public void channelActive(ChannelHandlerContext ctx) throws Exception {
+@@ -76,6 +85,7 @@ public class Client2ProxyHandler extends SimpleChannelInboundHandler<Packet> {
+     @Override
+     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+         super.channelInactive(ctx);
++        this.clearPendingIdentityLogin();
+         if (this.proxyConnection instanceof DummyProxyConnection) return;
+ 
+         try {
+@@ -88,6 +98,18 @@ public class Client2ProxyHandler extends SimpleChannelInboundHandler<Packet> {
+     protected void channelRead0(ChannelHandlerContext ctx, Packet packet) throws Exception {
+         if (this.proxyConnection.isClosed()) return;
+ 
++        if (this.pendingIdentityLogin != null) {
++            if (!(packet instanceof C2SLoginHelloPacket hello)) {
++                this.clearPendingIdentityLogin();
++                throw new IllegalStateException("Expected LoginHello before offline NetherNet connection");
++            }
++            final Consumer<C2SLoginHelloPacket> connect = this.pendingIdentityLogin;
++            this.clearPendingIdentityLogin();
++            ChannelUtil.disableAutoRead(ctx.channel());
++            connect.accept(hello);
++            return;
++        }
++
+         if (this.proxyConnection.getC2pConnectionState() == ConnectionState.HANDSHAKING) {
+             if (packet instanceof C2SHandshakingClientIntentionPacket) this.handleHandshake((C2SHandshakingClientIntentionPacket) packet);
+             else throw new IllegalStateException("Unexpected packet in HANDSHAKING state");
+@@ -225,10 +247,39 @@ public class Client2ProxyHandler extends SimpleChannelInboundHandler<Packet> {
+     }
+ 
+     private void connect(final SocketAddress serverAddress, final ProtocolVersion serverVersion, final ProtocolVersion clientVersion, final IntendedState intendedState, final HostAndPort clientHandshakeAddress, final UserOptions userOptions, final String[] handshakeParts) {
++        if (requiresHttpIdentityLogin(serverAddress, serverVersion, intendedState, userOptions.account() instanceof BedrockAccount)) {
++            // The Java handshake has no player name. Keep exactly one Hello until its identity can sign the offer.
++            this.pendingIdentityLogin = hello -> this.connectWithIdentity(serverAddress, serverVersion, clientVersion, intendedState, clientHandshakeAddress, userOptions, handshakeParts, AuthData.createSelfSigned(hello.name), hello);
++            this.identityLoginTimeout = this.proxyConnection.getC2P().eventLoop().schedule(() -> {
++                this.clearPendingIdentityLogin();
++                this.proxyConnection.kickClient("§cTimed out waiting for login before the offline Bedrock connection.");
++            }, ViaProxy.getConfig().getBackend().getConnectTimeout(), TimeUnit.MILLISECONDS);
++            ChannelUtil.restoreAutoRead(this.proxyConnection.getC2P());
++            return;
++        }
++        this.connectWithIdentity(serverAddress, serverVersion, clientVersion, intendedState, clientHandshakeAddress, userOptions, handshakeParts, null, null);
++    }
++
++    static boolean requiresHttpIdentityLogin(final SocketAddress serverAddress, final ProtocolVersion serverVersion, final IntendedState intendedState, final boolean hasBedrockAccount) {
++        return intendedState.getConnectionState() == ConnectionState.LOGIN && serverVersion.equals(BedrockProtocolVersion.BEDROCK_LATEST)
++                && serverAddress instanceof InetSocketAddress && !(serverAddress instanceof NetherNetLanAddress) && !hasBedrockAccount;
++    }
++
++    private void clearPendingIdentityLogin() {
++        this.pendingIdentityLogin = null;
++        if (this.identityLoginTimeout != null) {
++            this.identityLoginTimeout.cancel(false);
++            this.identityLoginTimeout = null;
++        }
++    }
++
++    private void connectWithIdentity(final SocketAddress serverAddress, final ProtocolVersion serverVersion, final ProtocolVersion clientVersion, final IntendedState intendedState, final HostAndPort clientHandshakeAddress, final UserOptions userOptions, final String[] handshakeParts, final AuthData selfSignedIdentity, final C2SLoginHelloPacket savedHello) {
+         final Supplier<ChannelHandler> handlerSupplier = () -> ViaProxy.EVENT_MANAGER.call(new Proxy2ServerHandlerCreationEvent(new Proxy2ServerHandler(), false)).getHandler();
+         final ProxyConnection proxyConnection;
+         if (serverVersion.equals(BedrockProtocolVersion.BEDROCK_LATEST)) {
+-            proxyConnection = new BedrockProxyConnection(new Proxy2ServerChannelInitializer(handlerSupplier), this.proxyConnection.getC2P());
++            final BedrockProxyConnection bedrock = new BedrockProxyConnection(new Proxy2ServerChannelInitializer(handlerSupplier), this.proxyConnection.getC2P());
++            bedrock.setSelfSignedIdentity(selfSignedIdentity);
++            proxyConnection = bedrock;
+         } else {
+             proxyConnection = new ProxyConnection(new Proxy2ServerChannelInitializer(handlerSupplier), this.proxyConnection.getC2P());
+         }
+@@ -306,7 +357,20 @@ public class Client2ProxyHandler extends SimpleChannelInboundHandler<Packet> {
+                                 userConnection.get(CookieStorage.class).cookies().putAll(TransferDataHolder.removeCookieStorage(this.proxyConnection.getC2P()).cookies());
+                             }
+                             this.proxyConnection.setP2sConnectionState(intendedState.getConnectionState());
+-                            ChannelUtil.restoreAutoRead(this.proxyConnection.getC2P());
++                            if (savedHello == null) {
++                                ChannelUtil.restoreAutoRead(this.proxyConnection.getC2P());
++                            } else {
++                                this.proxyConnection.getC2P().eventLoop().execute(() -> {
++                                    final ChannelHandlerContext context = this.proxyConnection.getC2P().pipeline().context(this);
++                                    if (context == null || !context.channel().isActive()) return;
++                                    try {
++                                        this.channelRead0(context, savedHello);
++                                        ChannelUtil.restoreAutoRead(context.channel());
++                                    } catch (Exception exception) {
++                                        this.exceptionCaught(context, exception);
++                                    }
++                                });
++                            }
+                         }
+                     });
+                 });
+diff --git a/src/main/java/net/raphimc/viaproxy/proxy/session/BedrockProxyConnection.java b/src/main/java/net/raphimc/viaproxy/proxy/session/BedrockProxyConnection.java
+index 0dc7bc4..8a30b73 100644
+--- a/src/main/java/net/raphimc/viaproxy/proxy/session/BedrockProxyConnection.java
++++ b/src/main/java/net/raphimc/viaproxy/proxy/session/BedrockProxyConnection.java
+@@ -27,6 +27,7 @@ import net.raphimc.minecraftauth.bedrock.BedrockAuthManager;
+ import net.raphimc.minecraftauth.bedrock.model.MinecraftMultiplayerToken;
+ import net.raphimc.netminecraft.util.EventLoops;
+ import net.raphimc.netminecraft.util.TransportType;
++import net.raphimc.viabedrock.netty.nethernet.BedrockHttpSignaling;
+ import net.raphimc.viaproxy.ViaProxy;
+ import net.raphimc.viaproxy.saves.impl.accounts.BedrockAccount;
+ import net.raphimc.viaproxy.util.address.NetherNetLanAddress;
+@@ -37,16 +38,33 @@ import org.cloudburstmc.netty.channel.nethernet.config.NetherChannelOption;
+ import org.cloudburstmc.netty.channel.nethernet.signaling.*;
+ import org.cloudburstmc.netty.util.nethernet.OperatorIdentity;
+ 
++import com.viaversion.viaversion.api.connection.UserConnection;
++import net.raphimc.viabedrock.protocol.storage.AuthData;
++
+ import java.net.SocketAddress;
+ 
+ public class BedrockProxyConnection extends ProxyConnection {
+ 
+     private SocketAddress serverAddress;
++    private AuthData pendingSelfSignedIdentity;
+ 
+     public BedrockProxyConnection(final ChannelInitializer<Channel> channelInitializer, final Channel c2p) {
+         super(channelInitializer, c2p);
+     }
+ 
++    public void setSelfSignedIdentity(final AuthData authData) {
++        this.pendingSelfSignedIdentity = authData;
++    }
++
++    @Override
++    public void setUserConnection(final UserConnection userConnection) {
++        super.setUserConnection(userConnection);
++        if (this.pendingSelfSignedIdentity != null) {
++            userConnection.put(this.pendingSelfSignedIdentity);
++            this.pendingSelfSignedIdentity = null;
++        }
++    }
++
+     @Override
+     public void initialize(final TransportType transportType, final Bootstrap bootstrap) {
+         final NetherNetClientSignaling netherNetSignaling;
+@@ -66,7 +84,7 @@ public class BedrockProxyConnection extends ProxyConnection {
+                 return;
+             }
+         } else {
+-            netherNetSignaling = new NetherNetHTTPClientSignaling();
++            netherNetSignaling = new BedrockHttpSignaling();
+         }
+ 
+         final OperatorIdentity identity;
+@@ -74,6 +92,8 @@ public class BedrockProxyConnection extends ProxyConnection {
+             final BedrockAuthManager authManager = bedrockAccount.getAuthManager();
+             final MinecraftMultiplayerToken multiplayerToken = authManager.getMinecraftMultiplayerToken().getUpToDateUnchecked();
+             identity = OperatorIdentity.fromToken(authManager.getSessionKeyPair(), multiplayerToken.getToken(), "https://authorization.franchise.minecraft-services.net/");
++        } else if (this.pendingSelfSignedIdentity != null) {
++            identity = OperatorIdentity.fromToken(this.pendingSelfSignedIdentity.getSessionKeyPair(), this.pendingSelfSignedIdentity.getMultiplayerToken(), "self");
+         } else {
+             identity = null;
+         }

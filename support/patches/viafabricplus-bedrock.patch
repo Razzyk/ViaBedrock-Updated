@@ -1,0 +1,2227 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+index 200aa63..5bd0629 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -21,5 +21,8 @@ dependencies {
+         exclude(group = "org.bouncycastle")
+         exclude(group = "dev.opencollab", module = "libdatachannel-java")
+     }
+-    jarInJar(libs.libdatachannel.java.arch.detect)
++    jarInJar(libs.libdatachannel.java)
++    jarInJar(libs.libdatachannel.java.arch.detect) {
++        exclude(group = "dev.opencollab", module = "libdatachannel-java")
++    }
+ }
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index dea5855..8e1c2ef 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -13,4 +13,5 @@ viafabricplus = { module = "com.viaversion:viafabricplus", version = "5.1.3" }
+ viabedrock = { module = "net.raphimc:ViaBedrock", version = "0.0.32-20261030.114258-1" }
+ minecraftauth = { module = "net.raphimc:MinecraftAuth", version = "5.0.2" }
+ netty-transport-nethernet = { module = "org.cloudburstmc.netty:netty-transport-nethernet", version = "2.0.0.CR6-20261030.131938-23" }
++libdatachannel-java = { module = "dev.opencollab:libdatachannel-java", version = "0.24.6.0-20261029.091642-10" }
+ libdatachannel-java-arch-detect = { module = "dev.opencollab:libdatachannel-java-arch-detect", version = "0.24.6.0-20261029.091642-10" }
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index 9b57f98..31487a0 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -25,9 +25,18 @@ dependencyResolutionManagement {
+         maven("https://jitpack.io") {
+             content {
+                 includeGroup("com.github.oryxel1")
++                includeGroup("com.github.oryxel1.CubeConverter")
+             }
+         }
+     }
+ }
+ 
+ rootProject.name = "viafabricplus-bedrock"
++
++providers.gradleProperty("viabedrockSource").orNull?.let { source ->
++    includeBuild(source) {
++        dependencySubstitution {
++            substitute(module("net.raphimc:ViaBedrock")).using(project(":"))
++        }
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/ViaFabricPlusBedrock.java b/src/main/java/com/viaversion/viafabricplus/bedrock/ViaFabricPlusBedrock.java
+index 312ef8d..170cf28 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/ViaFabricPlusBedrock.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/ViaFabricPlusBedrock.java
+@@ -24,11 +24,14 @@ package com.viaversion.viafabricplus.bedrock;
+ import com.viaversion.viafabricplus.ViaFabricPlus;
+ import com.viaversion.viafabricplus.api.entrypoint.ViaFabricPlusEntrypoint;
+ import com.viaversion.viafabricplus.bedrock.features.global.BedrockAccount;
++import com.viaversion.viafabricplus.bedrock.inventory.LastDeathLocationPayload;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.impl.platform.ViaFabricPlusViaBedrockPlatform;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.impl.provider.viabedrock.ViaFabricPlusNettyPipelineProvider;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.impl.provider.viabedrock.ViaFabricPlusSkinProvider;
+ import com.viaversion.viafabricplus.bedrock.settings.impl.BedrockSettings;
+ import com.viaversion.viaversion.api.Via;
++import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
++import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+ import net.raphimc.viabedrock.protocol.provider.NettyPipelineProvider;
+ import net.raphimc.viabedrock.protocol.provider.SkinProvider;
+ import org.apache.logging.log4j.LogManager;
+@@ -58,6 +61,9 @@ public final class ViaFabricPlusBedrock implements ViaFabricPlusEntrypoint {
+         new ViaFabricPlusViaBedrockPlatform();
+         Via.getManager().getProviders().use(NettyPipelineProvider.class, new ViaFabricPlusNettyPipelineProvider());
+         Via.getManager().getProviders().use(SkinProvider.class, new ViaFabricPlusSkinProvider());
++        PayloadTypeRegistry.clientboundPlay().register(LastDeathLocationPayload.TYPE, LastDeathLocationPayload.CODEC);
++        ClientPlayNetworking.registerGlobalReceiver(LastDeathLocationPayload.TYPE,
++            (payload, context) -> context.player().setLastDeathLocation(payload.javaLocation()));
+     }
+ 
+     public static ViaFabricPlusBedrock impl() {
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/block/BedrockMovingPistonBlockEntity.java b/src/main/java/com/viaversion/viafabricplus/bedrock/block/BedrockMovingPistonBlockEntity.java
+new file mode 100644
+index 0000000..c7271c2
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/block/BedrockMovingPistonBlockEntity.java
+@@ -0,0 +1,32 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.block;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.world.level.block.Blocks;
++import net.minecraft.world.level.block.piston.MovingPistonBlock;
++import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
++import net.minecraft.world.level.block.state.BlockState;
++import net.minecraft.world.level.storage.ValueInput;
++
++/** Keeps a translated moving block safe until its separate carried-block update arrives. */
++public final class BedrockMovingPistonBlockEntity extends PistonMovingBlockEntity {
++    private boolean awaitingData = true;
++
++    public BedrockMovingPistonBlockEntity(final BlockPos position, final BlockState state) {
++        super(position, state, Blocks.AIR.defaultBlockState(), state.getValue(MovingPistonBlock.FACING), false, false);
++    }
++
++    public boolean awaitingData() {
++        return this.awaitingData;
++    }
++
++    @Override
++    protected void loadAdditional(final ValueInput input) {
++        super.loadAdditional(input);
++        this.awaitingData = false;
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/features/global/BedrockPlayerNames.java b/src/main/java/com/viaversion/viafabricplus/bedrock/features/global/BedrockPlayerNames.java
+new file mode 100644
+index 0000000..4d9212a
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/features/global/BedrockPlayerNames.java
+@@ -0,0 +1,40 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.features.global;
++
++import com.mojang.authlib.GameProfile;
++import com.viaversion.viafabricplus.ViaFabricPlus;
++import net.minecraft.client.Minecraft;
++import net.minecraft.client.multiplayer.ClientPacketListener;
++import net.minecraft.client.multiplayer.PlayerInfo;
++import net.minecraft.world.scores.PlayerTeam;
++import net.raphimc.viabedrock.api.BedrockProtocolVersion;
++
++public final class BedrockPlayerNames {
++
++    private static final String TEAM_PREFIX = "vb_";
++
++    private BedrockPlayerNames() {
++    }
++
++    public static String visibleName(final GameProfile profile) {
++        final ClientPacketListener connection = Minecraft.getInstance().getConnection();
++        if (connection == null || !ViaFabricPlus.api().targetVersion().equals(BedrockProtocolVersion.BEDROCK_LATEST)) {
++            return profile.name();
++        }
++        return visibleName(connection.getPlayerInfo(profile.id()), profile.name());
++    }
++
++    static String visibleName(final PlayerInfo info, final String profileName) {
++        final PlayerTeam team = info == null ? null : info.getTeam();
++        if (team == null || !team.getName().startsWith(TEAM_PREFIX)) {
++            return profileName;
++        }
++        final String name = team.getPlayerPrefix().getString();
++        return name.isEmpty() ? profileName : name;
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/features/visuals/BedrockVisuals.java b/src/main/java/com/viaversion/viafabricplus/bedrock/features/visuals/BedrockVisuals.java
+new file mode 100644
+index 0000000..24d3064
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/features/visuals/BedrockVisuals.java
+@@ -0,0 +1,55 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.features.visuals;
++
++import com.viaversion.viafabricplus.injection.access.core.IConnection;
++import com.viaversion.viaversion.api.connection.UserConnection;
++import net.minecraft.client.Minecraft;
++import net.minecraft.client.multiplayer.ClientPacketListener;
++import net.minecraft.network.Connection;
++import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HudElement;
++import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
++
++public final class BedrockVisuals {
++
++    public static ClientVisualsStorage current() {
++        final ClientPacketListener listener = Minecraft.getInstance().getConnection();
++        if (listener == null) {
++            return null;
++        }
++        final Connection connection = listener.getConnection();
++        if (connection == null) {
++            return null;
++        }
++        final UserConnection user = ((IConnection) connection).viaFabricPlus$getUserConnection();
++        return user == null ? null : user.get(ClientVisualsStorage.class);
++    }
++
++    public static boolean isVisible(final HudElement element) {
++        final ClientVisualsStorage visuals = current();
++        return visuals == null || !visuals.isHudHidden(element);
++    }
++
++    private BedrockVisuals() {
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/access/IBedrockSignText.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/access/IBedrockSignText.java
+new file mode 100644
+index 0000000..ae10401
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/access/IBedrockSignText.java
+@@ -0,0 +1,19 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.access;
++
++import net.minecraft.world.level.storage.ValueInput;
++
++/** Bedrock sign face flags that Java sign text cannot express. ViaBedrock adds them to the face's NBT. */
++public interface IBedrockSignText {
++
++    boolean viaFabricPlusBedrock$persistFormatting();
++
++    boolean viaFabricPlusBedrock$fullBright();
++
++    void viaFabricPlusBedrock$readFlags(ValueInput face);
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnectScreen_1.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnectScreen_1.java
+index a609289..c58f11a 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnectScreen_1.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnectScreen_1.java
+@@ -24,16 +24,10 @@ package com.viaversion.viafabricplus.bedrock.injection.mixin.core.connection;
+ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+ import com.llamalad7.mixinextras.sugar.Local;
+-import com.viaversion.viafabricplus.ViaFabricPlus;
+-import com.viaversion.viafabricplus.bedrock.ViaFabricPlusBedrock;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
+ import com.viaversion.viafabricplus.injection.access.core.IConnection;
+ import com.viaversion.viaversion.api.connection.UserConnection;
+-import java.io.IOException;
+-import java.security.KeyPair;
+-import java.util.UUID;
+ import net.minecraft.network.Connection;
+-import net.raphimc.minecraftauth.bedrock.BedrockAuthManager;
+-import net.raphimc.minecraftauth.bedrock.model.MinecraftMultiplayerToken;
+ import net.raphimc.viabedrock.api.BedrockProtocolVersion;
+ import net.raphimc.viabedrock.protocol.storage.AuthData;
+ import org.spongepowered.asm.mixin.Mixin;
+@@ -51,23 +45,19 @@ public abstract class MixinConnectScreen_1 {
+     }
+ 
+     @Inject(method = "run", at = @At(value = "INVOKE", target = "Lio/netty/channel/ChannelFuture;syncUninterruptibly()Lio/netty/channel/ChannelFuture;", remap = false, shift = At.Shift.AFTER))
+-    private void setupBedrockAccount(final CallbackInfo ci, @Local final Connection clientConnection) throws IOException {
+-        if (!ViaFabricPlus.api().targetVersion().equals(BedrockProtocolVersion.BEDROCK_LATEST)) {
++    private void setupBedrockAccount(final CallbackInfo ci, @Local final Connection clientConnection) {
++        if (!BedrockProtocolVersion.BEDROCK_LATEST.equals(((IConnection) clientConnection).viaFabricPlus$getTargetVersion())) {
+             return;
+         }
+ 
+         final UserConnection connection = ((IConnection) clientConnection).viaFabricPlus$getUserConnection();
+-        final BedrockAuthManager account = ViaFabricPlusBedrock.impl().account().get();
+-        if (account == null) {
+-            ViaFabricPlusBedrock.impl().logger().warn("Could not get Bedrock account. Joining online mode servers will not work!");
++        if (connection == null) {
+             return;
+         }
+-
+-        final MinecraftMultiplayerToken multiplayerToken = account.getMinecraftMultiplayerToken().refresh();
+-        final KeyPair sessionKeyPair = account.getSessionKeyPair();
+-        final UUID deviceId = account.getDeviceId();
+-
+-        connection.put(new AuthData(multiplayerToken.getToken(), sessionKeyPair, deviceId));
++        final AuthData identity = connection.getChannel().attr(BedrockConnectionUtil.CONNECTION_IDENTITY).getAndSet(null);
++        if (identity != null) {
++            connection.put(identity);
++        }
+     }
+ 
+ }
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnection.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnection.java
+index 5c52ed3..5017b6d 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnection.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/connection/MixinConnection.java
+@@ -28,6 +28,7 @@ import com.llamalad7.mixinextras.sugar.Local;
+ import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+ import com.viaversion.viafabricplus.bedrock.ViaFabricPlusBedrock;
+ import com.viaversion.viafabricplus.bedrock.features.friends.BedrockFriendsService;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetInetSocketAddress;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetJsonRpcAddress;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetLanAddress;
+@@ -44,18 +45,20 @@ import java.io.IOException;
+ import java.net.InetAddress;
+ import java.net.InetSocketAddress;
+ import java.net.SocketAddress;
++import net.minecraft.client.Minecraft;
+ import net.minecraft.network.Connection;
+ import net.minecraft.network.protocol.Packet;
+ import net.minecraft.server.network.EventLoopGroupHolder;
+ import net.raphimc.minecraftauth.bedrock.BedrockAuthManager;
+ import net.raphimc.minecraftauth.bedrock.model.MinecraftMultiplayerToken;
+ import net.raphimc.viabedrock.api.BedrockProtocolVersion;
++import net.raphimc.viabedrock.netty.nethernet.BedrockHttpSignaling;
++import net.raphimc.viabedrock.protocol.storage.AuthData;
+ import org.cloudburstmc.netty.channel.nethernet.NetherNetChannelFactory;
+ import org.cloudburstmc.netty.channel.nethernet.config.NetherChannelOption;
+ import org.cloudburstmc.netty.channel.nethernet.config.NetherNetAddress;
+ import org.cloudburstmc.netty.channel.nethernet.signaling.NetherNetClientSignaling;
+ import org.cloudburstmc.netty.channel.nethernet.signaling.NetherNetDiscoverySignaling;
+-import org.cloudburstmc.netty.channel.nethernet.signaling.NetherNetHTTPClientSignaling;
+ import org.cloudburstmc.netty.channel.nethernet.signaling.NetherNetXboxRpcSignaling;
+ import org.cloudburstmc.netty.channel.nethernet.signaling.NetherNetXboxSignaling;
+ import org.cloudburstmc.netty.util.nethernet.OperatorIdentity;
+@@ -119,17 +122,24 @@ public abstract class MixinConnection extends SimpleChannelInboundHandler<Packet
+                 ? new NetherNetXboxRpcSignaling(authorizationHeader)
+                 : new NetherNetXboxSignaling(authorizationHeader);
+         } else {
+-            signaling = new NetherNetHTTPClientSignaling();
++            signaling = new BedrockHttpSignaling();
+         }
+ 
+         if (account != null) {
+             try {
+                 final MinecraftMultiplayerToken token = account.getMinecraftMultiplayerToken().refresh();
+-                instance.option(NetherChannelOption.NETHER_CLIENT_IDENTITY,
+-                    OperatorIdentity.fromToken(account.getSessionKeyPair(), token.getToken(), "https://authorization.franchise.minecraft-services.net/"));
++                final AuthData identity = new AuthData(token.getToken(), account.getSessionKeyPair(), account.getDeviceId());
++                instance.attr(BedrockConnectionUtil.CONNECTION_IDENTITY, identity)
++                    .option(NetherChannelOption.NETHER_CLIENT_IDENTITY,
++                        OperatorIdentity.fromToken(identity.getSessionKeyPair(), identity.getMultiplayerToken(), "https://authorization.franchise.minecraft-services.net/"));
+             } catch (IOException exception) {
+                 throw new IllegalStateException("Could not refresh the Bedrock multiplayer identity", exception);
+             }
++        } else {
++            final AuthData identity = AuthData.createSelfSigned(Minecraft.getInstance().getUser().getName());
++            instance.attr(BedrockConnectionUtil.CONNECTION_IDENTITY, identity)
++                .option(NetherChannelOption.NETHER_CLIENT_IDENTITY,
++                    OperatorIdentity.fromToken(identity.getSessionKeyPair(), identity.getMultiplayerToken(), "self"));
+         }
+         return instance.channelFactory(NetherNetChannelFactory.client(signaling));
+     }
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinProtocolVersionDetector.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinProtocolVersionDetector.java
+new file mode 100644
+index 0000000..1fef25b
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinProtocolVersionDetector.java
+@@ -0,0 +1,34 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.core.integration;
++
++import com.viaversion.viafabricplus.bedrock.injection.access.IServerAddress;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetAddressParser;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetHttpProbe;
++import com.viaversion.viafabricplus.protocoltranslator.util.ProtocolVersionDetector;
++import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
++import java.net.InetSocketAddress;
++import net.minecraft.client.multiplayer.resolver.ServerAddress;
++import net.raphimc.viabedrock.api.BedrockProtocolVersion;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(value = ProtocolVersionDetector.class, remap = false)
++public abstract class MixinProtocolVersionDetector {
++
++    @Inject(method = "get", at = @At("HEAD"), cancellable = true)
++    private static void detectBedrock(final ServerAddress serverAddress, final InetSocketAddress socketAddress,
++                                      final ProtocolVersion clientVersion, final CallbackInfoReturnable<ProtocolVersion> cir) {
++        if (((IServerAddress) (Object) serverAddress).viaFabricPlusBedrock$getNetherNetAddress() != null
++            || NetherNetAddressParser.parse(serverAddress.getHost()) != null
++            || NetherNetHttpProbe.accepts(serverAddress.getHost(), serverAddress.getPort())) {
++            cir.setReturnValue(BedrockProtocolVersion.BEDROCK_LATEST);
++        }
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinServerStatusPinger.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinServerStatusPinger.java
+index 8cf1b93..514f298 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinServerStatusPinger.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/core/integration/MixinServerStatusPinger.java
+@@ -21,20 +21,16 @@
+ 
+ package com.viaversion.viafabricplus.bedrock.injection.mixin.core.integration;
+ 
+-import com.google.gson.JsonObject;
+-import com.google.gson.JsonParser;
+ import com.viaversion.viafabricplus.ViaFabricPlus;
+ import com.viaversion.viafabricplus.bedrock.ViaFabricPlusBedrock;
+ import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetAddressParser;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.NetherNetServerStatus;
+ import com.viaversion.viafabricplus.injection.access.core.IServerData;
+ import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
+-import java.net.URI;
+-import java.net.http.HttpClient;
+-import java.net.http.HttpRequest;
+-import java.net.http.HttpResponse;
+-import java.time.Duration;
++import java.io.IOException;
++import java.io.UncheckedIOException;
+ import java.util.List;
+-import net.minecraft.client.Minecraft;
++import net.minecraft.SharedConstants;
+ import net.minecraft.client.multiplayer.ServerData;
+ import net.minecraft.client.multiplayer.ServerStatusPinger;
+ import net.minecraft.client.multiplayer.resolver.ServerAddress;
+@@ -51,13 +47,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+ @Mixin(ServerStatusPinger.class)
+ public abstract class MixinServerStatusPinger {
+ 
+-    private static final HttpClient NETHERNET_HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+-
+     @Inject(method = "pingServer", at = @At("HEAD"), cancellable = true)
+     private void pingNetherNet(final ServerData data, final Runnable onPersistentDataChange, final Runnable onPongResponse,
+                                final EventLoopGroupHolder eventLoopGroupHolder, final CallbackInfo ci) {
+         final IServerData mixinServerData = (IServerData) data;
+-        // Mirrors how ViaFabricPlus picks the version of the ping connection
+         final ProtocolVersion version = mixinServerData.viaFabricPlus$forcedVersion() != null && !mixinServerData.viaFabricPlus$passedDirectConnectScreen()
+             ? mixinServerData.viaFabricPlus$forcedVersion()
+             : ViaFabricPlus.api().targetVersion();
+@@ -66,55 +59,41 @@ public abstract class MixinServerStatusPinger {
+         }
+         ci.cancel();
+         data.playerList = List.of();
++        mixinServerData.viaFabricPlus$setTranslatingVersion(BedrockProtocolVersion.BEDROCK_LATEST);
+         if (NetherNetAddressParser.parse(data.ip) != null) {
+             data.motd = Component.translatable("bedrock_nethernet.viafabricplus.status_unavailable");
+             data.status = Component.empty();
+-            data.setState(ServerData.State.SUCCESSFUL);
++            data.protocol = SharedConstants.getProtocolVersion();
+             onPongResponse.run();
+             return;
+         }
+ 
+         final ServerAddress address = ServerAddress.parseString(ViaFabricPlusBedrock.impl().settings().replaceDefaultPort(data.ip, version));
+         data.motd = Component.translatable("multiplayer.status.pinging");
+-        data.setState(ServerData.State.PINGING);
+         final long start = System.nanoTime();
+-        final URI uri;
++        final NetherNetServerStatus status;
+         try {
+-            uri = new URI("http", null, address.getHost(), address.getPort(), "/v1/join", null, null);
+-        } catch (Exception exception) {
+-            data.setState(ServerData.State.UNREACHABLE);
++            status = NetherNetServerStatus.query(address.getHost(), address.getPort());
++        } catch (final IOException exception) {
++            throw new UncheckedIOException(exception);
++        } catch (final InterruptedException exception) {
++            Thread.currentThread().interrupt();
++            throw new IllegalStateException("Interrupted while pinging " + data.ip, exception);
++        }
++        data.ping = (System.nanoTime() - start) / 1_000_000L;
++        if (status == null) {
++            data.motd = Component.translatable("bedrock_nethernet.viafabricplus.status_unavailable");
++            data.status = Component.empty();
++            data.protocol = SharedConstants.getProtocolVersion();
++            onPongResponse.run();
+             return;
+         }
+-        final HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();
+-        NETHERNET_HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+-            .whenCompleteAsync((response, error) -> {
+-                if (error != null || response.statusCode() / 100 != 2) {
+-                    data.motd = Component.translatable("multiplayer.status.cannot_connect");
+-                    data.status = Component.empty();
+-                    data.setState(ServerData.State.UNREACHABLE);
+-                    onPongResponse.run();
+-                    return;
+-                }
+-                try {
+-                    final JsonObject info = JsonParser.parseString(response.body()).getAsJsonObject();
+-                    final int protocol = info.get("protocol").getAsInt();
+-                    final int players = info.get("players").getAsInt();
+-                    final int maxPlayers = info.get("maxPlayers").getAsInt();
+-                    data.motd = Component.literal(info.get("name").getAsString());
+-                    data.version = Component.literal(info.get("version").getAsString());
+-                    data.protocol = BedrockProtocolVersion.BEDROCK_LATEST.getVersion();
+-                    data.players = new ServerStatus.Players(maxPlayers, players, List.of());
+-                    data.status = ServerStatusPinger.formatPlayerCount(players, maxPlayers);
+-                    data.ping = (System.nanoTime() - start) / 1_000_000L;
+-                    data.setState(protocol == ProtocolConstants.BEDROCK_PROTOCOL_VERSION
+-                        ? ServerData.State.SUCCESSFUL : ServerData.State.INCOMPATIBLE);
+-                } catch (Exception exception) {
+-                    data.motd = Component.translatable("multiplayer.status.cannot_connect");
+-                    data.status = Component.empty();
+-                    data.setState(ServerData.State.UNREACHABLE);
+-                }
+-                onPongResponse.run();
+-            }, Minecraft.getInstance());
++        data.motd = Component.literal(status.name());
++        data.version = Component.literal(status.version());
++        data.protocol = status.protocol() == ProtocolConstants.BEDROCK_PROTOCOL_VERSION ? SharedConstants.getProtocolVersion() : status.protocol();
++        data.players = new ServerStatus.Players(status.maxPlayers(), status.players(), List.of());
++        data.status = ServerStatusPinger.formatPlayerCount(status.players(), status.maxPlayers());
++        onPongResponse.run();
+     }
+ 
+ }
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinBedrockMovingPistonBlock.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinBedrockMovingPistonBlock.java
+new file mode 100644
+index 0000000..1a98978
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinBedrockMovingPistonBlock.java
+@@ -0,0 +1,28 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.block;
++
++import com.viaversion.viafabricplus.bedrock.block.BedrockMovingPistonBlockEntity;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import net.minecraft.core.BlockPos;
++import net.minecraft.world.level.block.entity.BlockEntity;
++import net.minecraft.world.level.block.piston.MovingPistonBlock;
++import net.minecraft.world.level.block.state.BlockState;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(MovingPistonBlock.class)
++public abstract class MixinBedrockMovingPistonBlock {
++    @Inject(method = "newBlockEntity", at = @At("RETURN"), cancellable = true)
++    private void createNativeMovingBlock(final BlockPos position, final BlockState state,
++                                        final CallbackInfoReturnable<BlockEntity> cir) {
++        if (cir.getReturnValue() == null && BedrockConnectionUtil.isBedrockConnection()) {
++            cir.setReturnValue(new BedrockMovingPistonBlockEntity(position, state));
++        }
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinBedrockPistonMovingBlockEntity.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinBedrockPistonMovingBlockEntity.java
+new file mode 100644
+index 0000000..28305f2
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinBedrockPistonMovingBlockEntity.java
+@@ -0,0 +1,36 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.block;
++
++import com.viaversion.viafabricplus.bedrock.block.BedrockMovingPistonBlockEntity;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import net.minecraft.core.BlockPos;
++import net.minecraft.world.level.Level;
++import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
++import net.minecraft.world.level.block.state.BlockState;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++
++@Mixin(PistonMovingBlockEntity.class)
++public abstract class MixinBedrockPistonMovingBlockEntity {
++    @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
++    private static void awaitNativeMovingBlockData(final Level level, final BlockPos position, final BlockState state,
++                                                   final PistonMovingBlockEntity piston, final CallbackInfo ci) {
++        if (piston instanceof BedrockMovingPistonBlockEntity nativePiston && nativePiston.awaitingData()) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = {"moveCollidedEntities", "moveStuckEntities"}, at = @At("HEAD"), cancellable = true)
++    private static void keepNativeActorMotion(final Level level, final BlockPos position, final float progress,
++                                              final PistonMovingBlockEntity piston, final CallbackInfo ci) {
++        if (level.isClientSide() && BedrockConnectionUtil.isBedrockConnection()) {
++            ci.cancel();
++        }
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinSignBlockEntity.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinSignBlockEntity.java
+new file mode 100644
+index 0000000..0262409
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinSignBlockEntity.java
+@@ -0,0 +1,39 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.block;
++
++import com.viaversion.viafabricplus.bedrock.injection.access.IBedrockSignText;
++import net.minecraft.world.level.block.entity.SignBlockEntity;
++import net.minecraft.world.level.block.entity.SignText;
++import net.minecraft.world.level.storage.ValueInput;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Shadow;
++import org.spongepowered.asm.mixin.Unique;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++
++/** Keeps the Bedrock face flags that the Java sign text codec drops. */
++@Mixin(SignBlockEntity.class)
++public abstract class MixinSignBlockEntity {
++    @Shadow
++    private SignText frontText;
++    @Shadow
++    private SignText backText;
++
++    @Inject(method = "loadAdditional", at = @At("TAIL"))
++    private void readBedrockFaceFlags(final ValueInput input, final CallbackInfo ci) {
++        viaFabricPlusBedrock$readFlags(input, "front_text", this.frontText);
++        viaFabricPlusBedrock$readFlags(input, "back_text", this.backText);
++    }
++
++    @Unique
++    private static void viaFabricPlusBedrock$readFlags(final ValueInput input, final String key, final SignText text) {
++        if (text != SignText.EMPTY) {
++            input.child(key).ifPresent(((IBedrockSignText) text)::viaFabricPlusBedrock$readFlags);
++        }
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinSignText.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinSignText.java
+new file mode 100644
+index 0000000..151a0d9
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/block/MixinSignText.java
+@@ -0,0 +1,36 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.block;
++
++import com.viaversion.viafabricplus.bedrock.injection.access.IBedrockSignText;
++import net.minecraft.world.level.block.entity.SignText;
++import net.minecraft.world.level.storage.ValueInput;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Unique;
++
++@Mixin(SignText.class)
++public abstract class MixinSignText implements IBedrockSignText {
++    @Unique
++    private boolean viaFabricPlusBedrock$persistFormatting = true;
++    @Unique
++    private boolean viaFabricPlusBedrock$fullBright;
++
++    @Override
++    public boolean viaFabricPlusBedrock$persistFormatting() {
++        return this.viaFabricPlusBedrock$persistFormatting;
++    }
++
++    @Override
++    public boolean viaFabricPlusBedrock$fullBright() {
++        return this.viaFabricPlusBedrock$fullBright;
++    }
++
++    @Override
++    public void viaFabricPlusBedrock$readFlags(final ValueInput face) {
++        this.viaFabricPlusBedrock$persistFormatting = face.getBooleanOr("viabedrock:persist_formatting", true);
++        this.viaFabricPlusBedrock$fullBright = face.getBooleanOr("viabedrock:full_bright", false);
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/chat/MixinInsecureChatToast.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/chat/MixinInsecureChatToast.java
+new file mode 100644
+index 0000000..ee0a395
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/chat/MixinInsecureChatToast.java
+@@ -0,0 +1,28 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.chat;
++
++import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
++import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import net.minecraft.client.gui.components.toasts.Toast;
++import net.minecraft.client.gui.components.toasts.ToastManager;
++import net.minecraft.client.multiplayer.ClientPacketListener;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++
++@Mixin(ClientPacketListener.class)
++public abstract class MixinInsecureChatToast {
++
++    @WrapOperation(method = "handleLogin", at = @At(value = "INVOKE",
++        target = "Lnet/minecraft/client/gui/components/toasts/ToastManager;addToast(Lnet/minecraft/client/gui/components/toasts/Toast;)V"),
++        require = 1, allow = 1)
++    private void hideInsecureChatToast(final ToastManager toasts, final Toast toast, final Operation<Void> original) {
++        if (!BedrockConnectionUtil.isBedrockConnection()) {
++            original.call(toasts, toast);
++        }
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/inventory/MixinBucketInteraction.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/inventory/MixinBucketInteraction.java
+new file mode 100644
+index 0000000..0ca89c0
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/inventory/MixinBucketInteraction.java
+@@ -0,0 +1,45 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.inventory;
++
++import com.viaversion.viafabricplus.bedrock.inventory.BedrockBucketInteraction;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import net.minecraft.client.multiplayer.MultiPlayerGameMode;
++import net.minecraft.client.player.LocalPlayer;
++import net.minecraft.world.InteractionHand;
++import net.minecraft.world.InteractionResult;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.phys.Vec3;
++import net.minecraft.world.phys.shapes.CollisionContext;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(MultiPlayerGameMode.class)
++public abstract class MixinBucketInteraction {
++
++    @Inject(method = "useItem", at = @At("HEAD"), cancellable = true)
++    private void collectBedrockFluid(final Player player, final InteractionHand hand,
++                                    final CallbackInfoReturnable<InteractionResult> cir) {
++        if (!BedrockConnectionUtil.isBedrockConnection()
++            || hand != InteractionHand.MAIN_HAND || !player.getItemInHand(hand).is(Items.BUCKET)
++            || !(player instanceof LocalPlayer localPlayer) || player.isSpectator()) {
++            return;
++        }
++        final Vec3 eye = player.getEyePosition();
++        final Vec3 end = eye.add(player.getViewVector(1F).scale(player.blockInteractionRange()));
++        final var hit = BedrockBucketInteraction.sourceHit(player.level(), eye, end, CollisionContext.of(player));
++        if (hit == null) {
++            return;
++        }
++        // Java sends fluid pickup as use-in-air. Bedrock requires the source block hit.
++        ((MultiPlayerGameMode) (Object) this).useItemOn(localPlayer, hand, hit);
++        cir.setReturnValue(InteractionResult.SUCCESS);
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/item/MixinCompassAngleState.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/item/MixinCompassAngleState.java
+new file mode 100644
+index 0000000..efb74c5
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/item/MixinCompassAngleState.java
+@@ -0,0 +1,48 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.item;
++
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import net.minecraft.client.multiplayer.ClientLevel;
++import net.minecraft.client.renderer.item.properties.numeric.CompassAngleState;
++import net.minecraft.core.GlobalPos;
++import net.minecraft.core.component.DataComponents;
++import net.minecraft.world.entity.ItemOwner;
++import net.minecraft.world.item.ItemStack;
++import net.minecraft.world.item.component.LodestoneTracker;
++import org.spongepowered.asm.mixin.Final;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Shadow;
++import org.spongepowered.asm.mixin.Unique;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++/**
++ * A native lodestone compass without a usable target in the holder's dimension holds its needle still at atlas frame 0,
++ * where Java spins it. Java's compass model shows compass_00, the same downward needle, for the value 0.5.
++ */
++@Mixin(CompassAngleState.class)
++public abstract class MixinCompassAngleState {
++    @Unique private static final float NATIVE_DEFAULT_FRAME = 0.5F;
++    @Shadow @Final private CompassAngleState.CompassTarget compassTarget;
++
++    @Inject(method = "calculate", at = @At("HEAD"), cancellable = true)
++    private void holdNativeLodestoneNeedle(final ItemStack stack, final ClientLevel level, final int seed, final ItemOwner owner,
++                                           final CallbackInfoReturnable<Float> cir) {
++        if (this.compassTarget != CompassAngleState.CompassTarget.LODESTONE || level == null || !BedrockConnectionUtil.isBedrockConnection()) {
++            return;
++        }
++        final LodestoneTracker tracker = stack.get(DataComponents.LODESTONE_TRACKER);
++        if (tracker == null) {
++            return;
++        }
++        final GlobalPos target = tracker.target().orElse(null);
++        if (target == null || !target.dimension().equals(level.dimension())) {
++            cir.setReturnValue(NATIVE_DEFAULT_FRAME);
++        }
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/item/MixinConsumable.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/item/MixinConsumable.java
+new file mode 100644
+index 0000000..c2c626b
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/item/MixinConsumable.java
+@@ -0,0 +1,27 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.item;
++
++import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
++import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import net.minecraft.world.Difficulty;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.component.Consumable;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++
++@Mixin(Consumable.class)
++public abstract class MixinConsumable {
++
++    @WrapOperation(method = "canConsume", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/player/Player;canEat(Z)Z"))
++    private boolean allowPeacefulBedrockFood(final Player player, final boolean canAlwaysEat, final Operation<Boolean> original) {
++        final boolean peaceful = player.level().isClientSide() && BedrockConnectionUtil.isBedrockConnection()
++            && player.level().getDifficulty() == Difficulty.PEACEFUL;
++        return original.call(player, canAlwaysEat || peaceful);
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinHttpUtil.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinHttpUtil.java
+new file mode 100644
+index 0000000..2520c1c
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinHttpUtil.java
+@@ -0,0 +1,102 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.misc;
++
++import com.google.common.hash.HashCode;
++import com.google.common.hash.HashFunction;
++import com.google.common.hash.Hashing;
++import java.io.IOException;
++import java.net.Proxy;
++import java.net.URL;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Map;
++import java.util.Optional;
++import java.util.OptionalLong;
++import net.minecraft.util.HttpUtil;
++import net.raphimc.viabedrock.ViaBedrock;
++import net.raphimc.viabedrock.api.resourcepack.http.ResourcePackHttpServer;
++import org.jspecify.annotations.Nullable;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(HttpUtil.class)
++public abstract class MixinHttpUtil {
++
++    /**
++     * Materializes packs served by ViaBedrock's local HTTP server directly into Minecraft's pack cache directory
++     * without opening a loopback HTTP socket, avoiding anti-SSRF local-address blocks such as ExploitPreventer.
++     */
++    @Inject(method = "downloadFile", at = @At("HEAD"), cancellable = true)
++    private static void viaFabricPlusBedrock$materializeLocalViaBedrockPack(
++        final Path destinationDirectory,
++        final URL url,
++        final Map<String, String> headers,
++        final HashFunction hashFunction,
++        final @Nullable HashCode expectedHash,
++        final int maxBytes,
++        final Proxy proxy,
++        final HttpUtil.DownloadProgressListener listener,
++        final CallbackInfoReturnable<Path> cir
++    ) {
++        final ResourcePackHttpServer server = ViaBedrock.getResourcePackServer();
++        if (server == null || url == null || destinationDirectory == null) {
++            return;
++        }
++        if (expectedHash != null && hashFunction != null && !Hashing.sha1().equals(hashFunction)) {
++            return;
++        }
++
++        final String expectedSha1 = expectedHash != null ? expectedHash.toString() : null;
++        final Optional<Path> materialized;
++        try {
++            materialized = server.materializeLocalPack(url, destinationDirectory, expectedSha1, maxBytes);
++        } catch (final IOException e) {
++            if (listener != null) {
++                listener.requestStart();
++                listener.requestFinished(false);
++            }
++            throw new IllegalStateException("Failed to download file " + url, e);
++        }
++        if (materialized.isEmpty()) {
++            return;
++        }
++
++        final Path path = materialized.get();
++        if (listener != null) {
++            listener.requestStart();
++            try {
++                final long size = Files.size(path);
++                listener.downloadStart(OptionalLong.of(size));
++                listener.downloadedBytes(size);
++                listener.requestFinished(true);
++            } catch (final IOException e) {
++                listener.requestFinished(false);
++                throw new IllegalStateException("Failed to download file " + url, e);
++            }
++        }
++        cir.setReturnValue(path);
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinInventoryScreen.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinInventoryScreen.java
+index cf6ed35..7df27d8 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinInventoryScreen.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinInventoryScreen.java
+@@ -50,12 +50,16 @@ public abstract class MixinInventoryScreen {
+         if (connection == null) {
+             return;
+         }
++        final EntityTracker entityTracker = connection.get(EntityTracker.class);
++        if (entityTracker == null || entityTracker.getClientPlayer() == null) {
++            return;
++        }
+ 
+         final PacketWrapper interact = PacketWrapper.create(ServerboundBedrockPackets.INTERACT, connection);
+         interact.write(Types.UNSIGNED_BYTE, (short) InteractPacketPayload_Action.OpenInventory.getValue()); // action
+-        interact.write(BedrockTypes.UNSIGNED_VAR_LONG, connection.get(EntityTracker.class).getClientPlayer().runtimeId()); // target entity runtime id
++        interact.write(BedrockTypes.UNSIGNED_VAR_LONG, entityTracker.getClientPlayer().runtimeId()); // target entity runtime id
+         interact.write(BedrockTypes.OPTIONAL_POSITION_3F, null); // position
+-        interact.sendToServer(BedrockProtocol.class);
++        interact.scheduleSendToServer(BedrockProtocol.class);
+     }
+ 
+ }
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinMinecraft.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinMinecraft.java
+index ad4de65..a06d9dc 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinMinecraft.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinMinecraft.java
+@@ -48,7 +48,7 @@ public abstract class MixinMinecraft {
+         if (ViaFabricPlus.api().targetVersion().equals(BedrockProtocolVersion.BEDROCK_LATEST)) {
+             final Entity entity = this.getCameraEntity();
+             if (hitResult.getType() != HitResult.Type.MISS) return hitResult;
+-            if (!this.viaFabricPlusBedrock$canReachAround(entity)) return hitResult;
++            if (entity == null || !this.viaFabricPlusBedrock$canReachAround(entity)) return hitResult;
+ 
+             final int x = Mth.floor(entity.getX());
+             final int y = Mth.floor(entity.getY() - 0.2F);
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinPlayerMenuItem.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinPlayerMenuItem.java
+new file mode 100644
+index 0000000..2767132
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinPlayerMenuItem.java
+@@ -0,0 +1,23 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.misc;
++
++import com.mojang.authlib.GameProfile;
++import com.viaversion.viafabricplus.bedrock.features.global.BedrockPlayerNames;
++import net.minecraft.client.gui.spectator.PlayerMenuItem;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Redirect;
++
++@Mixin(PlayerMenuItem.class)
++public abstract class MixinPlayerMenuItem {
++
++    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/authlib/GameProfile;name()Ljava/lang/String;", remap = false))
++    private String showBedrockName(final GameProfile profile) {
++        return BedrockPlayerNames.visibleName(profile);
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinSocialInteractionsPlayerList.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinSocialInteractionsPlayerList.java
+new file mode 100644
+index 0000000..c669397
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/misc/MixinSocialInteractionsPlayerList.java
+@@ -0,0 +1,24 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.misc;
++
++import com.mojang.authlib.GameProfile;
++import com.viaversion.viafabricplus.bedrock.features.global.BedrockPlayerNames;
++import net.minecraft.client.gui.screens.social.SocialInteractionsPlayerList;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Redirect;
++
++@Mixin(SocialInteractionsPlayerList.class)
++public abstract class MixinSocialInteractionsPlayerList {
++
++    @Redirect(method = {"makePlayerEntry", "addPlayer", "lambda$updatePlayersFromChatLog$1"},
++        at = @At(value = "INVOKE", target = "Lcom/mojang/authlib/GameProfile;name()Ljava/lang/String;", remap = false))
++    private String showBedrockName(final GameProfile profile) {
++        return BedrockPlayerNames.visibleName(profile);
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinAbstractSignRenderer.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinAbstractSignRenderer.java
+new file mode 100644
+index 0000000..648a349
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinAbstractSignRenderer.java
+@@ -0,0 +1,61 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.render;
++
++import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
++import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
++import com.llamalad7.mixinextras.sugar.Local;
++import com.mojang.blaze3d.vertex.PoseStack;
++import com.viaversion.viafabricplus.bedrock.injection.access.IBedrockSignText;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import com.viaversion.viafabricplus.bedrock.render.BedrockSignText;
++import java.util.function.Function;
++import net.minecraft.client.gui.Font;
++import net.minecraft.client.renderer.SubmitNodeCollector;
++import net.minecraft.client.renderer.blockentity.AbstractSignRenderer;
++import net.minecraft.client.renderer.blockentity.state.HangingSignRenderState;
++import net.minecraft.client.renderer.blockentity.state.SignRenderState;
++import net.minecraft.network.chat.Component;
++import net.minecraft.util.FormattedCharSequence;
++import net.minecraft.util.LightCoordsUtil;
++import net.minecraft.world.level.block.entity.SignText;
++import org.spongepowered.asm.mixin.Final;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Shadow;
++import org.spongepowered.asm.mixin.injection.At;
++
++@Mixin(AbstractSignRenderer.class)
++public abstract class MixinAbstractSignRenderer {
++    @Shadow
++    @Final
++    private Font font;
++
++    @WrapOperation(method = "submitSignText", at = @At(value = "INVOKE", target =
++        "Lnet/minecraft/world/level/block/entity/SignText;getRenderMessages(ZLjava/util/function/Function;)[Lnet/minecraft/util/FormattedCharSequence;"),
++        require = 1, allow = 1)
++    private FormattedCharSequence[] wrapBedrockRows(final SignText text, final boolean filtered,
++                                                    final Function<Component, FormattedCharSequence> prepare,
++                                                    final Operation<FormattedCharSequence[]> original,
++                                                    @Local(argsOnly = true) final SignRenderState state) {
++        if (!BedrockConnectionUtil.isBedrockConnection()) {
++            return original.call(text, filtered, prepare);
++        }
++        final int width = state instanceof HangingSignRenderState ? BedrockSignText.HANGING_WIDTH : BedrockSignText.STANDING_WIDTH;
++        final boolean persistFormatting = ((IBedrockSignText) text).viaFabricPlusBedrock$persistFormatting();
++        return original.call(text, filtered, BedrockSignText.rows(this.font, text.getMessages(filtered), width, persistFormatting));
++    }
++
++    @WrapOperation(method = "submitSignText", at = @At(value = "INVOKE", target =
++        "Lnet/minecraft/client/renderer/SubmitNodeCollector;submitText(Lcom/mojang/blaze3d/vertex/PoseStack;FFLnet/minecraft/util/FormattedCharSequence;ZLnet/minecraft/client/gui/Font$DisplayMode;IIII)V"),
++        require = 1, allow = 1)
++    private void lightFullBrightBedrockText(final SubmitNodeCollector collector, final PoseStack poseStack, final float x, final float y,
++                                            final FormattedCharSequence line, final boolean shadow, final Font.DisplayMode mode,
++                                            final int light, final int color, final int background, final int outline,
++                                            final Operation<Void> original, @Local(argsOnly = true) final SignText text) {
++        final boolean fullBright = BedrockConnectionUtil.isBedrockConnection() && ((IBedrockSignText) text).viaFabricPlusBedrock$fullBright();
++        original.call(collector, poseStack, x, y, line, shadow, mode, fullBright ? LightCoordsUtil.FULL_BRIGHT : light, color, background, outline);
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinBossHealthOverlay.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinBossHealthOverlay.java
+new file mode 100644
+index 0000000..ee4e245
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinBossHealthOverlay.java
+@@ -0,0 +1,74 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.render;
++
++import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
++import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import java.util.List;
++import net.minecraft.client.Minecraft;
++import net.minecraft.client.gui.Font;
++import net.minecraft.client.gui.GuiGraphicsExtractor;
++import net.minecraft.client.gui.components.BossHealthOverlay;
++import net.minecraft.network.chat.Component;
++import net.minecraft.util.FormattedCharSequence;
++import net.minecraft.world.BossEvent;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Unique;
++import org.spongepowered.asm.mixin.injection.At;
++
++@Mixin(BossHealthOverlay.class)
++public abstract class MixinBossHealthOverlay {
++    @Unique
++    private static final int BEDROCK_LINE_HEIGHT = 10;
++
++    @WrapOperation(method = "extractRenderState", at = @At(value = "INVOKE", target =
++        "Lnet/minecraft/client/gui/components/BossHealthOverlay;extractBar(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IILnet/minecraft/world/BossEvent;)V"),
++        require = 1, allow = 1)
++    private void bedrockLinesBehindBar(final BossHealthOverlay overlay, final GuiGraphicsExtractor graphics, final int x, final int y,
++                                       final BossEvent event, final Operation<Void> original) {
++        final List<FormattedCharSequence> lines = viafabricplus_bedrock$lines(event.getName());
++        if (lines != null) {
++            final Font font = Minecraft.getInstance().font;
++            final int left = viafabricplus_bedrock$left(graphics, font, lines);
++            for (int line = 1; line < lines.size(); line++) {
++                graphics.text(font, lines.get(line), left, y - 9 + line * BEDROCK_LINE_HEIGHT, -1);
++            }
++        }
++        original.call(overlay, graphics, x, y, event);
++    }
++
++    @WrapOperation(method = "extractRenderState", at = @At(value = "INVOKE", target =
++        "Lnet/minecraft/client/gui/GuiGraphicsExtractor;text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V"),
++        require = 1, allow = 1)
++    private void bedrockFirstLine(final GuiGraphicsExtractor graphics, final Font font, final Component name, final int x, final int y,
++                                  final int color, final Operation<Void> original) {
++        final List<FormattedCharSequence> lines = viafabricplus_bedrock$lines(name);
++        if (lines == null) {
++            original.call(graphics, font, name, x, y, color);
++        } else {
++            graphics.text(font, lines.getFirst(), viafabricplus_bedrock$left(graphics, font, lines), y, color);
++        }
++    }
++
++    @Unique
++    private static List<FormattedCharSequence> viafabricplus_bedrock$lines(final Component name) {
++        if (!BedrockConnectionUtil.isBedrockConnection() || !name.getString().contains("\n")) {
++            return null;
++        }
++        final List<FormattedCharSequence> lines = Minecraft.getInstance().font.split(name, Integer.MAX_VALUE);
++        return lines.size() > 1 ? lines : null;
++    }
++
++    @Unique
++    private static int viafabricplus_bedrock$left(final GuiGraphicsExtractor graphics, final Font font, final List<FormattedCharSequence> lines) {
++        int width = 0;
++        for (final FormattedCharSequence line : lines) {
++            width = Math.max(width, font.width(line));
++        }
++        return graphics.guiWidth() / 2 - width / 2;
++    }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinDownloadedPackSourceDownloader.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinDownloadedPackSourceDownloader.java
+new file mode 100644
+index 0000000..69ba5ab
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinDownloadedPackSourceDownloader.java
+@@ -0,0 +1,38 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.render;
++
++import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.Constant;
++import org.spongepowered.asm.mixin.injection.ModifyConstant;
++
++/** The anonymous pack downloader inside DownloadedPackSource passes Java's 250 MiB server pack cap to its download batch. */
++@Mixin(targets = "net.minecraft.client.resources.server.DownloadedPackSource$4")
++public abstract class MixinDownloadedPackSourceDownloader {
++
++    @ModifyConstant(method = "download", constant = @Constant(intValue = 262144000))
++    private int viaFabricPlusBedrock$bedrockPackSizeCap(final int vanilla) {
++        return BedrockConnectionUtil.isBedrockConnection() ? Integer.MAX_VALUE : vanilla;
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinDownloadedPackSourceProgress.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinDownloadedPackSourceProgress.java
+new file mode 100644
+index 0000000..534614a
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/render/MixinDownloadedPackSourceProgress.java
+@@ -0,0 +1,43 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.render;
++
++import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
++import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
++import net.minecraft.client.Minecraft;
++import net.minecraft.client.gui.components.toasts.SystemToast;
++import net.minecraft.client.gui.components.toasts.ToastManager;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++
++/**
++ * Hides the server pack download toast on the render thread so download-thread completion cannot race with ToastManager.
++ */
++@Mixin(targets = "net.minecraft.client.resources.server.DownloadedPackSource$3")
++public abstract class MixinDownloadedPackSourceProgress {
++
++    @WrapOperation(method = "requestFinished", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/components/toasts/SystemToast;forceHide(Lnet/minecraft/client/gui/components/toasts/ToastManager;Lnet/minecraft/client/gui/components/toasts/SystemToast$SystemToastId;)V"))
++    private void viaFabricPlusBedrock$hideOnRenderThread(final ToastManager manager, final SystemToast.SystemToastId id, final Operation<Void> original) {
++        Minecraft.getInstance().execute(() -> original.call(manager, id));
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinCamera.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinCamera.java
+new file mode 100644
+index 0000000..0e87c4e
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinCamera.java
+@@ -0,0 +1,202 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.visuals;
++
++import com.viaversion.viafabricplus.bedrock.features.visuals.BedrockVisuals;
++import net.minecraft.client.Camera;
++import net.minecraft.world.phys.Vec3;
++import net.raphimc.viabedrock.protocol.model.Position2f;
++import net.raphimc.viabedrock.protocol.model.Position3f;
++import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Shadow;
++import org.spongepowered.asm.mixin.Unique;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(Camera.class)
++public abstract class MixinCamera {
++
++    @Shadow
++    private boolean detached;
++
++    @Shadow
++    public abstract Vec3 position();
++
++    @Shadow
++    public abstract float xRot();
++
++    @Shadow
++    public abstract float yRot();
++
++    @Shadow
++    protected abstract void setPosition(double x, double y, double z);
++
++    @Shadow
++    protected abstract void setRotation(float yaw, float pitch);
++
++    @Shadow
++    protected abstract void move(float forward, float up, float side);
++
++    @Inject(method = "update", at = @At("RETURN"))
++    private void applyBedrockCameraEffects(final CallbackInfo ci) {
++        final ClientVisualsStorage visuals = BedrockVisuals.current();
++        if (visuals == null) {
++            return;
++        }
++        final long now = System.nanoTime();
++        this.applyBedrockCameraPreset(visuals.cameraState(), now);
++        this.applyBedrockCameraShake(visuals, now);
++    }
++
++    @Inject(method = "calculateFov", at = @At("RETURN"), cancellable = true)
++    private void applyBedrockCameraFov(final float partialTicks, final CallbackInfoReturnable<Float> cir) {
++        final ClientVisualsStorage visuals = BedrockVisuals.current();
++        if (visuals == null) {
++            return;
++        }
++        final ClientVisualsStorage.CameraFov fov = visuals.cameraFov();
++        if (fov == null) {
++            return;
++        }
++        final float baseFov = cir.getReturnValue();
++        final float progress = (float) fov.progress(System.nanoTime());
++        final float result = baseFov + (fov.targetFov() - baseFov) * progress;
++        if (Float.isFinite(result)) {
++            cir.setReturnValue(result);
++        }
++    }
++
++    @Unique
++    private void applyBedrockCameraPreset(final ClientVisualsStorage.CameraState state, final long now) {
++        if (state == null) {
++            return;
++        }
++        final double progress = state.progress(now);
++        final Vec3 currentPos = this.position();
++        double x = currentPos.x;
++        double y = currentPos.y;
++        double z = currentPos.z;
++        boolean moved = false;
++
++        if (state.position() != null) {
++            final Position3f target = state.position();
++            final Position3f start = state.startPosition();
++            if (start != null && progress < 1D) {
++                x = start.x() + (target.x() - start.x()) * progress;
++                y = start.y() + (target.y() - start.y()) * progress;
++                z = start.z() + (target.z() - start.z()) * progress;
++            } else {
++                x = target.x();
++                y = target.y();
++                z = target.z();
++            }
++            moved = true;
++            this.detached = true;
++        }
++        if (state.entityOffset() != null) {
++            x += state.entityOffset().x();
++            y += state.entityOffset().y();
++            z += state.entityOffset().z();
++            moved = true;
++        }
++        if (moved) {
++            this.setPosition(x, y, z);
++        }
++
++        if (state.facing() != null) {
++            final double dx = state.facing().x() - x;
++            final double dy = state.facing().y() - y;
++            final double dz = state.facing().z() - z;
++            final double horizontal = Math.sqrt(dx * dx + dz * dz);
++            final float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90D);
++            final float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horizontal)));
++            this.setRotation(yaw, pitch);
++        } else if (state.rotation() != null) {
++            final Position2f targetRot = state.rotation();
++            final Position2f startRot = state.startRotation();
++            final float pitch;
++            final float yaw;
++            if (startRot != null && progress < 1D) {
++                pitch = (float) (startRot.x() + (targetRot.x() - startRot.x()) * progress);
++                yaw = (float) (startRot.y() + (targetRot.y() - startRot.y()) * progress);
++            } else {
++                pitch = targetRot.x();
++                yaw = targetRot.y();
++            }
++            this.setRotation(yaw, pitch);
++        }
++
++        if ("minecraft:third_person".equals(state.presetName()) || "minecraft:follow_orbit".equals(state.presetName())) {
++            this.detached = true;
++            final float radius = state.radius() != null ? state.radius() : 4F;
++            this.move(-radius, 0F, 0F);
++        } else if ("minecraft:third_person_front".equals(state.presetName())) {
++            this.detached = true;
++            this.setRotation(this.yRot() + 180F, -this.xRot());
++            final float radius = state.radius() != null ? state.radius() : 4F;
++            this.move(-radius, 0F, 0F);
++        }
++        if (state.viewOffset() != null) {
++            this.move(0F, state.viewOffset().y(), state.viewOffset().x());
++        }
++    }
++
++    @Unique
++    private void applyBedrockCameraShake(final ClientVisualsStorage visuals, final long now) {
++        final var shakes = visuals.cameraShakes();
++        if (shakes.isEmpty()) {
++            return;
++        }
++        float yaw = 0;
++        float pitch = 0;
++        float up = 0;
++        float side = 0;
++        for (ClientVisualsStorage.CameraShake shake : shakes) {
++            final double remaining = shake.remaining(now);
++            if (remaining <= 0) {
++                continue;
++            }
++            final double elapsed = shake.elapsed(now);
++            final double fadeWindow = Math.max(0.001, Math.min(shake.duration(), 0.35));
++            final double fade = Math.min(1, remaining / fadeWindow);
++            final float x = (float) (shake.intensity() * fade * Math.sin(elapsed * 54));
++            final float y = (float) (shake.intensity() * fade * Math.sin(elapsed * 71));
++            if (shake.rotational()) {
++                yaw += x;
++                pitch += y;
++            } else {
++                side += x * 0.05F;
++                up += y * 0.05F;
++            }
++        }
++        if (yaw != 0 || pitch != 0) {
++            this.setRotation(this.yRot() + yaw, this.xRot() + pitch);
++        }
++        if (side != 0 || up != 0) {
++            this.move(0, up, side);
++        }
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinFogRenderer.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinFogRenderer.java
+new file mode 100644
+index 0000000..848d45c
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinFogRenderer.java
+@@ -0,0 +1,72 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.visuals;
++
++import com.viaversion.viafabricplus.bedrock.features.visuals.BedrockVisuals;
++import net.minecraft.client.Camera;
++import net.minecraft.client.DeltaTracker;
++import net.minecraft.client.multiplayer.ClientLevel;
++import net.minecraft.client.renderer.fog.FogData;
++import net.minecraft.client.renderer.fog.FogRenderer;
++import net.raphimc.viabedrock.api.resourcepack.definition.FogDefinitions.FogDistance;
++import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(FogRenderer.class)
++public abstract class MixinFogRenderer {
++
++    @Inject(method = "setupFog", at = @At("RETURN"))
++    private void applyBedrockFog(final Camera camera, final int chunks, final DeltaTracker deltaTracker, final float darkenWorld,
++                                 final ClientLevel level, final CallbackInfoReturnable<FogData> cir) {
++        final ClientVisualsStorage visuals = BedrockVisuals.current();
++        if (visuals == null) {
++            return;
++        }
++        final String medium = switch (camera.getFluidInCamera()) {
++            case NONE -> "air";
++            case WATER -> "water";
++            case LAVA -> "lava";
++            default -> null;
++        };
++        final FogDistance fog = medium != null ? visuals.fog(medium) : null;
++        if (fog == null) {
++            return;
++        }
++        final FogData data = cir.getReturnValue();
++        if (data == null) {
++            return;
++        }
++        final float scale = fog.relative() ? chunks * 16F : 1F;
++        if (Float.isFinite(fog.start()) && Float.isFinite(fog.end()) && fog.end() >= fog.start()) {
++            data.environmentalStart = fog.start() * scale;
++            data.environmentalEnd = fog.end() * scale;
++        }
++        if (fog.color() != null && data.color != null) {
++            final int rgb = fog.color();
++            data.color.set(((rgb >> 16) & 255) / 255F, ((rgb >> 8) & 255) / 255F, (rgb & 255) / 255F, data.color.w());
++        }
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinHud.java b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinHud.java
+new file mode 100644
+index 0000000..6baa9d9
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/injection/mixin/features/visuals/MixinHud.java
+@@ -0,0 +1,141 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2021-2026 the original authors
++ *                         - Florian Reuth <git@florianreuth.de>
++ *                         - RK_01/RaphiMC
++ * Copyright (C) 2023-2026 ViaVersion and contributors
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++package com.viaversion.viafabricplus.bedrock.injection.mixin.features.visuals;
++
++import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
++import com.viaversion.viafabricplus.bedrock.features.visuals.BedrockVisuals;
++import net.minecraft.client.DeltaTracker;
++import net.minecraft.client.gui.Font;
++import net.minecraft.client.gui.GuiGraphicsExtractor;
++import net.minecraft.client.gui.Hud;
++import net.minecraft.client.gui.contextualbar.ContextualBar;
++import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HudElement;
++import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
++
++@Mixin(Hud.class)
++public abstract class MixinHud {
++
++    @Inject(method = "extractCrosshair", at = @At("HEAD"), cancellable = true)
++    private void hideCrosshair(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.Crosshair)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractEffects", at = @At("HEAD"), cancellable = true)
++    private void hideEffects(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.StatusEffects)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractItemHotbar", at = @At("HEAD"), cancellable = true)
++    private void hideItemHotbar(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.HotBar)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractSelectedItemName", at = @At("HEAD"), cancellable = true)
++    private void hideSelectedItemName(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.ItemText)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractArmor", at = @At("HEAD"), cancellable = true)
++    private static void hideArmor(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.Armor)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractHearts", at = @At("HEAD"), cancellable = true)
++    private void hideHearts(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.Health)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractAirBubbles", at = @At("HEAD"), cancellable = true)
++    private void hideAirBubbles(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.AirBubbles)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractFood", at = @At("HEAD"), cancellable = true)
++    private void hideFood(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.Hunger)) {
++            ci.cancel();
++        }
++    }
++
++    @Inject(method = "extractVehicleHealth", at = @At("HEAD"), cancellable = true)
++    private void hideVehicleHealth(final CallbackInfo ci) {
++        if (!BedrockVisuals.isVisible(HudElement.HorseHealth)) {
++            ci.cancel();
++        }
++    }
++
++    @WrapWithCondition(method = "extractHotbarAndDecorations", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/contextualbar/ContextualBar;extractBackground(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V"))
++    private boolean showProgressBackground(final ContextualBar bar, final GuiGraphicsExtractor graphics, final DeltaTracker deltaTracker) {
++        return BedrockVisuals.isVisible(HudElement.ProgressBar);
++    }
++
++    @WrapWithCondition(method = "extractHotbarAndDecorations", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/contextualbar/ContextualBar;extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V"))
++    private boolean showProgress(final ContextualBar bar, final GuiGraphicsExtractor graphics, final DeltaTracker deltaTracker) {
++        return BedrockVisuals.isVisible(HudElement.ProgressBar);
++    }
++
++    @WrapWithCondition(method = "extractHotbarAndDecorations", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/contextualbar/ContextualBar;extractExperienceLevel(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/gui/Font;I)V"))
++    private boolean showExperienceLevel(final GuiGraphicsExtractor graphics, final Font font, final int level) {
++        return BedrockVisuals.isVisible(HudElement.ProgressBar);
++    }
++
++    @Inject(method = "extractRenderState", at = @At("RETURN"))
++    private void renderBedrockCameraFade(final GuiGraphicsExtractor graphics, final DeltaTracker deltaTracker, final CallbackInfo ci) {
++        final ClientVisualsStorage visuals = BedrockVisuals.current();
++        if (visuals == null) {
++            return;
++        }
++        final ClientVisualsStorage.CameraFade fade = visuals.cameraFade();
++        if (fade == null) {
++            return;
++        }
++        final float alpha = fade.alpha(System.nanoTime());
++        if (alpha <= 0.001F) {
++            return;
++        }
++        final int a = Math.min(255, Math.max(0, Math.round(alpha * 255F)));
++        final int r = Math.min(255, Math.max(0, Math.round(fade.red() * 255F)));
++        final int g = Math.min(255, Math.max(0, Math.round(fade.green() * 255F)));
++        final int b = Math.min(255, Math.max(0, Math.round(fade.blue() * 255F)));
++        final int argb = (a << 24) | (r << 16) | (g << 8) | b;
++        graphics.fill(0, 0, graphics.guiWidth(), graphics.guiHeight(), argb);
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/inventory/BedrockBucketInteraction.java b/src/main/java/com/viaversion/viafabricplus/bedrock/inventory/BedrockBucketInteraction.java
+new file mode 100644
+index 0000000..c9d8a53
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/inventory/BedrockBucketInteraction.java
+@@ -0,0 +1,34 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.inventory;
++
++import net.minecraft.world.level.BlockGetter;
++import net.minecraft.world.level.ClipContext;
++import net.minecraft.world.level.material.Fluids;
++import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.HitResult;
++import net.minecraft.world.phys.Vec3;
++import net.minecraft.world.phys.shapes.CollisionContext;
++import org.jspecify.annotations.Nullable;
++
++public final class BedrockBucketInteraction {
++
++    private BedrockBucketInteraction() {
++    }
++
++    public static @Nullable BlockHitResult sourceHit(final BlockGetter level, final Vec3 start, final Vec3 end,
++                                                     final CollisionContext context) {
++        final var hit = level.clip(new ClipContext(start, end,
++            ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, context));
++        if (hit.getType() != HitResult.Type.BLOCK) {
++            return null;
++        }
++        final var fluid = level.getFluidState(hit.getBlockPos());
++        return fluid.isSource() && (fluid.getType() == Fluids.WATER || fluid.getType() == Fluids.LAVA)
++            ? hit : null;
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/inventory/LastDeathLocationPayload.java b/src/main/java/com/viaversion/viafabricplus/bedrock/inventory/LastDeathLocationPayload.java
+new file mode 100644
+index 0000000..b304f06
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/inventory/LastDeathLocationPayload.java
+@@ -0,0 +1,38 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.inventory;
++
++import com.viaversion.viaversion.api.minecraft.GlobalBlockPosition;
++import java.util.Optional;
++import net.minecraft.core.BlockPos;
++import net.minecraft.core.GlobalPos;
++import net.minecraft.core.registries.Registries;
++import net.minecraft.network.RegistryFriendlyByteBuf;
++import net.minecraft.network.codec.StreamCodec;
++import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
++import net.minecraft.resources.Identifier;
++import net.minecraft.resources.ResourceKey;
++import net.raphimc.viabedrock.api.model.LastDeathLocation;
++
++/** Updates the recovery compass target between Java respawn packets. */
++public record LastDeathLocationPayload(LastDeathLocation location) implements CustomPacketPayload {
++    public static final Type<LastDeathLocationPayload> TYPE = new Type<>(Identifier.parse(LastDeathLocation.CHANNEL));
++    public static final StreamCodec<RegistryFriendlyByteBuf, LastDeathLocationPayload> CODEC = CustomPacketPayload.codec(
++            (payload, buffer) -> LastDeathLocation.TYPE.write(buffer, payload.location),
++            buffer -> new LastDeathLocationPayload(LastDeathLocation.TYPE.read(buffer)));
++
++    public Optional<GlobalPos> javaLocation() {
++        final GlobalBlockPosition position = this.location.position();
++        if (position == null) {
++            return Optional.empty();
++        }
++        return Optional.of(GlobalPos.of(ResourceKey.create(Registries.DIMENSION, Identifier.parse(position.dimension())),
++            new BlockPos(position.x(), position.y(), position.z())));
++    }
++
++    @Override
++    public Type<LastDeathLocationPayload> type() { return TYPE; }
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/BedrockConnectionUtil.java b/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/BedrockConnectionUtil.java
+index 3661891..9871922 100644
+--- a/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/BedrockConnectionUtil.java
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/BedrockConnectionUtil.java
+@@ -21,17 +21,37 @@
+ 
+ package com.viaversion.viafabricplus.bedrock.protocoltranslator.network;
+ 
++import com.viaversion.viafabricplus.ViaFabricPlus;
+ import com.viaversion.viafabricplus.bedrock.injection.access.IServerAddress;
++import com.viaversion.viafabricplus.injection.access.core.IConnection;
+ import com.viaversion.viafabricplus.injection.access.core.IServerData;
++import com.viaversion.viaversion.api.connection.UserConnection;
++import io.netty.util.AttributeKey;
+ import java.net.SocketAddress;
+ import net.minecraft.client.Minecraft;
+ import net.minecraft.client.gui.screens.ConnectScreen;
++import net.minecraft.client.multiplayer.ClientPacketListener;
+ import net.minecraft.client.multiplayer.ServerData;
+ import net.minecraft.client.multiplayer.resolver.ServerAddress;
+ import net.raphimc.viabedrock.api.BedrockProtocolVersion;
++import net.raphimc.viabedrock.protocol.BedrockProtocol;
++import net.raphimc.viabedrock.protocol.storage.AuthData;
+ 
+ public final class BedrockConnectionUtil {
+ 
++    public static final AttributeKey<AuthData> CONNECTION_IDENTITY = AttributeKey.valueOf("viafabricplus-bedrock:connection-identity");
++
++    public static boolean isBedrockConnection() {
++        final ClientPacketListener listener = Minecraft.getInstance().getConnection();
++        if (listener != null && listener.getConnection() != null) {
++            final UserConnection user = ((IConnection) listener.getConnection()).viaFabricPlus$getUserConnection();
++            if (user != null) {
++                return user.getProtocolInfo().getPipeline().contains(BedrockProtocol.class);
++            }
++        }
++        return BedrockProtocolVersion.BEDROCK_LATEST.equals(ViaFabricPlus.api().targetVersion());
++    }
++
+     public static void connectNetherNet(final SocketAddress address) {
+         final ServerAddress serverAddress = ServerAddress.parseString("nethernet.viafabricplus.localhost");
+         ((IServerAddress) (Object) serverAddress).viaFabricPlusBedrock$setNetherNetAddress(address);
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/NetherNetHttpProbe.java b/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/NetherNetHttpProbe.java
+new file mode 100644
+index 0000000..5ea1b55
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/NetherNetHttpProbe.java
+@@ -0,0 +1,37 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.protocoltranslator.network;
++
++import java.net.http.HttpResponse;
++import java.time.Duration;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.TimeoutException;
++
++/** Checks for the HTTP NetherNet capability endpoint that native clients query before they join a server. */
++public final class NetherNetHttpProbe {
++
++    private static final Duration TIMEOUT = Duration.ofSeconds(3);
++
++    private NetherNetHttpProbe() {
++    }
++
++    public static boolean accepts(final String host, final int port) {
++        final CompletableFuture<HttpResponse<String>> request = NetherNetServerStatus.requestJoinInfo(host, port, TIMEOUT);
++        try {
++            return request.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).statusCode() / 100 == 2;
++        } catch (final ExecutionException | TimeoutException | IllegalArgumentException ignored) {
++            request.cancel(true);
++            return false;
++        } catch (final InterruptedException ignored) {
++            request.cancel(true);
++            Thread.currentThread().interrupt();
++            return false;
++        }
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/NetherNetServerStatus.java b/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/NetherNetServerStatus.java
+new file mode 100644
+index 0000000..345c45b
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/protocoltranslator/network/NetherNetServerStatus.java
+@@ -0,0 +1,62 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.protocoltranslator.network;
++
++import com.google.gson.JsonObject;
++import com.google.gson.JsonParser;
++import java.io.IOException;
++import java.net.InetSocketAddress;
++import java.net.http.HttpResponse;
++import java.time.Duration;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.TimeoutException;
++import net.raphimc.viabedrock.netty.nethernet.BedrockHttpSignaling;
++
++/** Queries an HTTP NetherNet server's /v1/join capability endpoint (HTTPS-first, plaintext HTTP fallback on non-cert SSL errors). */
++public record NetherNetServerStatus(String name, String version, int protocol, int players, int maxPlayers) {
++
++    private static final Duration TIMEOUT = Duration.ofSeconds(5);
++    public static CompletableFuture<HttpResponse<String>> requestJoinInfo(final String host, final int port, final Duration timeout) {
++        return BedrockHttpSignaling.requestJoinInfo(InetSocketAddress.createUnresolved(host, port), timeout);
++    }
++
++    public static NetherNetServerStatus query(final String host, final int port) throws IOException, InterruptedException {
++        final CompletableFuture<HttpResponse<String>> request = requestJoinInfo(host, port, TIMEOUT);
++        final HttpResponse<String> response;
++        try {
++            response = request.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
++        } catch (final ExecutionException exception) {
++            throw new IOException("NetherNet status request failed", exception.getCause());
++        } catch (final TimeoutException exception) {
++            request.cancel(true);
++            throw new IOException("NetherNet status request timed out", exception);
++        } catch (final InterruptedException exception) {
++            request.cancel(true);
++            throw exception;
++        }
++        if (response.statusCode() / 100 != 2) {
++            throw new IOException("NetherNet status request failed with HTTP " + response.statusCode());
++        }
++        if (response.body().isBlank()) {
++            return null; // Reachable Bedrock server without optional status metadata.
++        }
++        try {
++            final JsonObject info = JsonParser.parseString(response.body()).getAsJsonObject();
++            return new NetherNetServerStatus(
++                info.get("name").getAsString(),
++                info.get("version").getAsString(),
++                info.get("protocol").getAsInt(),
++                info.get("players").getAsInt(),
++                info.get("maxPlayers").getAsInt()
++            );
++        } catch (final Exception exception) {
++            throw new IOException("Invalid NetherNet status response", exception);
++        }
++    }
++
++}
+diff --git a/src/main/java/com/viaversion/viafabricplus/bedrock/render/BedrockSignText.java b/src/main/java/com/viaversion/viafabricplus/bedrock/render/BedrockSignText.java
+new file mode 100644
+index 0000000..9466542
+--- /dev/null
++++ b/src/main/java/com/viaversion/viafabricplus/bedrock/render/BedrockSignText.java
+@@ -0,0 +1,205 @@
++/*
++ * This file is part of ViaFabricPlus Bedrock - https://github.com/ViaVersionAddons/viafabricplus-bedrock
++ * Copyright (C) 2026 ViaVersion and contributors
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.viaversion.viafabricplus.bedrock.render;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.Optional;
++import java.util.function.Function;
++import java.util.function.ToIntFunction;
++import net.minecraft.client.gui.Font;
++import net.minecraft.network.chat.Component;
++import net.minecraft.network.chat.Style;
++import net.minecraft.util.FormattedCharSequence;
++import net.minecraft.util.StringDecomposer;
++
++/**
++ * Wraps sign text into rows like the Bedrock 1.26.60.5 client.
++ */
++public final class BedrockSignText {
++    public static final int STANDING_WIDTH = 89;
++    public static final int HANGING_WIDTH = 60;
++    static final int ROWS = 4;
++
++    private BedrockSignText() {
++    }
++
++    public static Function<Component, FormattedCharSequence> rows(final Font font, final List<Component> messages, final int width,
++                                                                  final boolean persistFormatting) {
++        final FormattedCharSequence[][] rows = {null};
++        final int[] next = {0};
++        return message -> {
++            if (rows[0] == null) {
++                rows[0] = rows(messages, width, persistFormatting, glyphs -> font.width(sequence(glyphs)));
++            }
++            return next[0] < rows[0].length ? rows[0][next[0]++] : FormattedCharSequence.EMPTY;
++        };
++    }
++
++    static FormattedCharSequence[] rows(final List<Component> messages, final int width, final boolean persistFormatting,
++                                        final ToIntFunction<List<Glyph>> measure) {
++        final List<List<Glyph>> lines = new ArrayList<>(messages.size());
++        final List<Style> bases = new ArrayList<>(messages.size());
++        for (final Component message : messages) {
++            final List<Glyph> line = new ArrayList<>();
++            message.visit((style, text) -> {
++                final int start = line.size();
++                StringDecomposer.iterateFormatted(text, style, (index, glyphStyle, codePoint) -> line.add(new Glyph(codePoint, glyphStyle, line.size() == start)));
++                return Optional.empty();
++            }, Style.EMPTY);
++            lines.add(line);
++            bases.add(message.getStyle());
++        }
++        final FormattedCharSequence[] result = new FormattedCharSequence[messages.size()];
++        Arrays.fill(result, FormattedCharSequence.EMPTY);
++        final List<List<Glyph>> rows = layout(lines, persistFormatting ? null : bases, width, measure);
++        for (int i = 0; i < Math.min(result.length, rows.size()); i++) {
++            result[i] = sequence(rows.get(i));
++        }
++        return result;
++    }
++
++    static List<List<Glyph>> layout(final List<List<Glyph>> lines, final List<Style> bases, final int width,
++                                    final ToIntFunction<List<Glyph>> measure) {
++        final List<List<Glyph>> rows = new ArrayList<>(ROWS);
++        final int hyphenWidth = measure.applyAsInt(List.of(new Glyph('-', Style.EMPTY, false)));
++        for (int i = 0; i < lines.size() && rows.size() < ROWS; i++) {
++            final List<Glyph> line = lines.get(i);
++            final int first = rows.size();
++            if (line.isEmpty()) {
++                rows.add(line);
++            } else {
++                wrap(line, width, hyphenWidth, measure, rows);
++            }
++            if (bases == null) {
++                continue;
++            }
++            for (int row = first + 1; row < rows.size(); row++) {
++                rows.set(row, restart(rows.get(row), bases.get(i)));
++            }
++        }
++        return rows;
++    }
++
++    private static List<Glyph> restart(final List<Glyph> row, final Style base) {
++        final List<Glyph> result = new ArrayList<>(row.size());
++        boolean carried = true;
++        for (final Glyph glyph : row) {
++            carried &= !glyph.styleStart();
++            result.add(carried ? new Glyph(glyph.codePoint(), base, false) : glyph);
++        }
++        return result;
++    }
++
++    private static void wrap(final List<Glyph> line, final int width, final int hyphenWidth,
++                             final ToIntFunction<List<Glyph>> measure, final List<List<Glyph>> rows) {
++        List<Glyph> current = List.of();
++        int start = 0;
++        while (start < line.size()) {
++            int end = start + 1;
++            if (line.get(start).codePoint() != ' ') {
++                while (end < line.size() && line.get(end).codePoint() != ' ') {
++                    end++;
++                }
++            }
++            final List<Glyph> token = line.subList(start, end);
++            start = end;
++            final List<Glyph> candidate = concat(current, token);
++            if (measure.applyAsInt(candidate) <= width) {
++                current = candidate;
++            } else if (measure.applyAsInt(token) >= width) {
++                List<Glyph> text = candidate;
++                do {
++                    final Split split = split(text, width, hyphenWidth, measure);
++                    rows.add(split.head());
++                    if (rows.size() == ROWS) {
++                        return;
++                    }
++                    current = token.subList(Math.max(0, token.size() - split.tail()), token.size());
++                    text = current;
++                } while (measure.applyAsInt(current) >= width);
++            } else {
++                final boolean space = token.getFirst().codePoint() == ' ';
++                rows.add(space ? candidate : current);
++                if (rows.size() == ROWS) {
++                    return;
++                }
++                current = space ? List.of() : token;
++            }
++        }
++        if (!current.isEmpty()) {
++            rows.add(current);
++        }
++    }
++
++    private static Split split(final List<Glyph> text, final int width, final int hyphenWidth, final ToIntFunction<List<Glyph>> measure) {
++        final int plain = fit(text, width, 0, measure);
++        if (!hyphenates(text, plain)) {
++            return new Split(text.subList(0, plain), text.size() - plain);
++        }
++        final int hyphenated = fit(text, width, hyphenWidth, measure);
++        if (!hyphenates(text, hyphenated)) {
++            return new Split(text.subList(0, plain), text.size() - plain);
++        }
++        final List<Glyph> head = new ArrayList<>(text.subList(0, hyphenated));
++        head.add(new Glyph('-', head.getLast().style(), false));
++        return new Split(head, text.size() - hyphenated);
++    }
++
++    private static int fit(final List<Glyph> text, final int width, final int extra, final ToIntFunction<List<Glyph>> measure) {
++        int length = text.size();
++        while (length >= 2 && measure.applyAsInt(text.subList(0, length)) + extra > width) {
++            length--;
++        }
++        return length;
++    }
++
++    private static boolean hyphenates(final List<Glyph> text, final int split) {
++        if (split == 0 || split == text.size()) {
++            return false;
++        }
++        final int left = text.get(split - 1).codePoint();
++        final int right = text.get(split).codePoint();
++        return left != '-' && right != '-' && left != ' ' && !wide(left) && !wide(right);
++    }
++
++    private static boolean wide(final int codePoint) {
++        return codePoint >= 0x1100 && codePoint <= 0x11FF
++            || codePoint >= 0x2329 && codePoint <= 0x232A
++            || codePoint >= 0x2E80 && codePoint <= 0xA4CF
++            || codePoint >= 0xAC00 && codePoint <= 0xD7FF
++            || codePoint >= 0xF900 && codePoint <= 0xFAFF
++            || codePoint >= 0xFE10 && codePoint <= 0xFE6F
++            || codePoint >= 0xFF01 && codePoint <= 0xFFEF
++            || codePoint >= 0x1B000 && codePoint <= 0x1B16F
++            || codePoint >= 0x20000 && codePoint <= 0x323AF;
++    }
++
++    private static List<Glyph> concat(final List<Glyph> first, final List<Glyph> second) {
++        final List<Glyph> result = new ArrayList<>(first.size() + second.size());
++        result.addAll(first);
++        result.addAll(second);
++        return result;
++    }
++
++    private static FormattedCharSequence sequence(final List<Glyph> glyphs) {
++        return sink -> {
++            for (int i = 0; i < glyphs.size(); i++) {
++                if (!sink.accept(i, glyphs.get(i).style(), glyphs.get(i).codePoint())) {
++                    return false;
++                }
++            }
++            return true;
++        };
++    }
++
++    record Glyph(int codePoint, Style style, boolean styleStart) {
++    }
++
++    private record Split(List<Glyph> head, int tail) {
++    }
++}
+diff --git a/src/main/resources/viafabricplus-bedrock.mixins.json b/src/main/resources/viafabricplus-bedrock.mixins.json
+index 00d0287..c4e043a 100644
+--- a/src/main/resources/viafabricplus-bedrock.mixins.json
++++ b/src/main/resources/viafabricplus-bedrock.mixins.json
+@@ -17,6 +17,7 @@
+     "core.integration.MixinLimitationsImpl",
+     "core.integration.MixinProtocolCategory",
+     "core.integration.MixinProtocolVersion",
++    "core.integration.MixinProtocolVersionDetector",
+     "core.integration.MixinProtocolVersionMetadata",
+     "core.integration.MixinServerListsScreen",
+     "core.integration.MixinServerStatusPinger",
+@@ -25,6 +26,8 @@
+     "features.block.MixinAbstractCauldronBlock",
+     "features.block.MixinBambooStalkBlock",
+     "features.block.MixinBedBlock",
++    "features.block.MixinBedrockMovingPistonBlock",
++    "features.block.MixinBedrockPistonMovingBlockEntity",
+     "features.block.MixinBlockBehaviour_Properties",
+     "features.block.MixinCactusBlock",
+     "features.block.MixinCandleCakeBlock",
+@@ -38,8 +41,24 @@
+     "features.block.MixinLanternBlock",
+     "features.block.MixinLecternBlock",
+     "features.block.MixinSeaPickleBlock",
++    "features.block.MixinSignBlockEntity",
++    "features.block.MixinSignText",
+     "features.block.MixinTrapDoorBlock",
++    "features.chat.MixinInsecureChatToast",
++    "features.inventory.MixinBucketInteraction",
++    "features.item.MixinCompassAngleState",
++    "features.item.MixinConsumable",
+     "features.misc.MixinClientSuggestionProvider",
++    "features.misc.MixinHttpUtil",
++    "features.misc.MixinPlayerMenuItem",
++    "features.misc.MixinSocialInteractionsPlayerList",
++    "features.render.MixinAbstractSignRenderer",
++    "features.render.MixinBossHealthOverlay",
++    "features.render.MixinDownloadedPackSourceDownloader",
++    "features.render.MixinDownloadedPackSourceProgress",
++    "features.visuals.MixinCamera",
++    "features.visuals.MixinFogRenderer",
++    "features.visuals.MixinHud",
+     "features.misc.MixinInventoryScreen",
+     "features.misc.MixinMinecraft",
+     "features.movement.MixinEntity",
