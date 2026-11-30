@@ -46,8 +46,8 @@ Here is an overview of the current and planned features in ViaBedrock.
 - [x] Basic entity mounting
 - [x] Player abilities
 - [x] Movement
-- [ ] Client-Authoritative Inventory
-- [ ] Server-Authoritative Inventory
+- [x] Client-Authoritative Inventory
+- [x] Server-Authoritative Inventory
 - [x] Basic item data translation
 - [x] Basic block breaking
 - [x] Basic block placing
