@@ -55,6 +55,7 @@ import net.raphimc.viabedrock.protocol.types.InventoryTypes;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.logging.Level;
 
@@ -378,6 +379,7 @@ public final class InventoryRequestPackets {
                 boolean visibleChange = false;
                 boolean hudCraftingChanged = false;
                 boolean workbenchChanged = false;
+                final Container hudContainer = inventoryTracker.getHudContainer();
                 for (ItemStackResponseContainerInfo containerInfo : info.containers()) {
                     for (ItemStackResponseSlotInfo slotInfo : containerInfo.slots()) {
                         final int slot = Byte.toUnsignedInt(slotInfo.slot());
@@ -386,26 +388,37 @@ public final class InventoryRequestPackets {
                             continue;
                         }
 
+                        final int amount = Byte.toUnsignedInt(slotInfo.amount());
+                        if (slot == 50 && amount == 0) {
+                            if (container == hudContainer) {
+                                hudCraftingChanged = true;
+                                continue;
+                            } else if (container instanceof CraftingTableContainer) {
+                                workbenchChanged = true;
+                                continue;
+                            }
+                        }
+
                         final BedrockItem expectedItem = container.getItem(slot);
                         if (expectedItem.isEmpty()) {
                             // A response carries a count and stack network ID. An inventory update supplies the item itself.
                             continue;
                         }
-                        final int amount = Byte.toUnsignedInt(slotInfo.amount());
+                        final Integer responseNetId = slotInfo.itemNetId() > 0 ? slotInfo.itemNetId() : null;
                         boolean slotVisiblyChanged = false;
                         if (amount == 0) {
                             container.setItem(slot, BedrockItem.empty());
                             slotVisiblyChanged = true;
-                        } else if (expectedItem.netId() == null || expectedItem.netId() != slotInfo.itemNetId() || expectedItem.amount() != amount) {
+                        } else if (!Objects.equals(expectedItem.netId(), responseNetId) || expectedItem.amount() != amount) {
                             final BedrockItem reconciled = expectedItem.copy();
-                            reconciled.setNetId(slotInfo.itemNetId());
+                            reconciled.setNetId(responseNetId);
                             reconciled.setAmount(amount);
                             container.setItem(slot, reconciled);
                             slotVisiblyChanged = expectedItem.amount() != amount;
                         }
                         if (slotVisiblyChanged) {
                             visibleChange = true;
-                            if (container == inventoryTracker.getHudContainer() && slot >= 28 && slot <= 31) {
+                            if (container == hudContainer && slot >= 28 && slot <= 31) {
                                 hudCraftingChanged = true;
                             } else if (container instanceof CraftingTableContainer && slot >= 32 && slot <= 40) {
                                 workbenchChanged = true;
@@ -415,10 +428,18 @@ public final class InventoryRequestPackets {
                 }
 
                 if (hudCraftingChanged) {
-                    CraftingGrid.refreshPreview(wrapper.user(), inventoryTracker.getHudContainer());
+                    final BedrockItem previousPreview = hudContainer.getItem(50);
+                    CraftingGrid.refreshPreview(wrapper.user(), hudContainer);
+                    if (!hudContainer.getItem(50).equals(previousPreview)) {
+                        visibleChange = true;
+                    }
                 }
                 if (workbenchChanged && inventoryTracker.getCurrentContainer() instanceof CraftingTableContainer craftingTable) {
+                    final BedrockItem previousPreview = craftingTable.getItem(50);
                     CraftingGrid.refreshPreview(wrapper.user(), craftingTable);
+                    if (!craftingTable.getItem(50).equals(previousPreview)) {
+                        visibleChange = true;
+                    }
                 }
 
                 if (visibleChange) {

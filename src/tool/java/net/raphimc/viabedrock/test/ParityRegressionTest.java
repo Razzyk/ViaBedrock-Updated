@@ -45,8 +45,10 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import net.raphimc.viabedrock.api.chunk.blockstate.RuntimeBlockPalette;
 import net.raphimc.viabedrock.api.chunk.light.BlockLightData;
 import net.raphimc.viabedrock.api.chunk.light.ChunkLighting;
+import net.raphimc.viabedrock.api.model.BedrockBlockState;
 import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.io.BlobDb;
 import net.raphimc.viabedrock.api.model.container.ChestContainer;
@@ -56,6 +58,7 @@ import net.raphimc.viabedrock.api.model.container.block.BrewingStandContainer;
 import net.raphimc.viabedrock.api.model.container.block.CartographyContainer;
 import net.raphimc.viabedrock.api.model.container.block.CrafterContainer;
 import net.raphimc.viabedrock.api.model.container.block.CraftingTableContainer;
+import net.raphimc.viabedrock.api.model.container.block.FurnaceContainer;
 import net.raphimc.viabedrock.api.model.container.block.LecternContainer;
 import net.raphimc.viabedrock.api.model.container.block.LoomContainer;
 import net.raphimc.viabedrock.api.model.container.dynamic.BundleContainer;
@@ -82,6 +85,7 @@ import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
 import net.raphimc.viabedrock.protocol.data.enums.Dimension;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.AbilitiesIndex;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.IdentityDefinition_Type;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ActorLinkType;
@@ -91,19 +95,23 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.BossEventUpd
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HudElement;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackNetResult;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackRequestActionType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ObjectiveSortOrder;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PlayerActionType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PositionTrackingDBServerBroadcastPacketPayload_Action;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ScorePacketEntryAction;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.InteractionHand;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.PlayerActionAction;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.BlockChangeEntry;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
+import net.raphimc.viabedrock.protocol.model.CustomBlockStates;
 import net.raphimc.viabedrock.protocol.model.EntityLink;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.ItemEntry;
@@ -141,6 +149,7 @@ import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.storage.MapTracker;
 import net.raphimc.viabedrock.protocol.storage.PositionTrackingStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackDownloadTracker;
+import net.raphimc.viabedrock.protocol.storage.ResourcePackLoadStateTracker;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.storage.ScoreboardTracker;
 import net.raphimc.viabedrock.protocol.storage.TrimDataStorage;
@@ -157,6 +166,7 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
@@ -167,10 +177,12 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
@@ -205,10 +217,13 @@ public final class ParityRegressionTest {
             verifyRound2PackParity();
             verifyRound2InventoryParity();
             verifyRound2ProtocolAndWorldParity();
+            verifyRound3PackMaterialization();
+            verifyRound4BlockStateAndPalette();
+            verifyRound4InventoryAndMiningParity();
         } finally {
             ToolPlatform.shutdown();
         }
-        System.out.println("Passed inventory codecs, chunk lighting, workbench/workstation slots, recipe book, vehicles, camera/emotes, custom animations, HTTP/CDN/disk-cached packs, 2x2 crafting/chests/workstations/bundles/books, and protocol 2225 Round 2 regression checks.");
+        System.out.println("Passed inventory codecs, chunk lighting, workbench/workstation slots, recipe book, vehicles, camera/emotes, custom animations, HTTP/CDN/disk-cached packs, 2x2 crafting/chests/workstations/bundles/books, and Round 2-4 parity regression checks.");
     }
 
     private static void verifyInventoryWireFormat() {
@@ -1582,6 +1597,318 @@ public final class ParityRegressionTest {
             sentToClient.forEach(ByteBuf::release);
             sentToServer.forEach(ByteBuf::release);
             channel.finishAndReleaseAll();
+        }
+    }
+
+    private static void verifyRound3PackMaterialization() throws Exception {
+        final Path cacheDir = Files.createTempDirectory("viabedrock-materialize-test-");
+        final ResourcePackHttpServer server = new ResourcePackHttpServer(new InetSocketAddress("127.0.0.1", 0));
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        final List<ByteBuf> sentToClient = new ArrayList<>();
+        try {
+            final UserConnectionImpl user = new CapturingUserConnection(channel, sentToClient);
+            final byte[] packBytes = new byte[] {80, 75, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            final String expectedSha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(packBytes));
+            final UUID token = server.addPack(user, packBytes);
+            final URL packUrl = new URL(server.getUrl() + "?token=" + token);
+
+            final Optional<Path> first = server.materializeLocalPack(packUrl, cacheDir, expectedSha1, packBytes.length);
+            require(first.isPresent() && Files.isRegularFile(first.get()) && Arrays.equals(Files.readAllBytes(first.get()), packBytes),
+                "materializeLocalPack writes matching SHA-1 pack bytes inside maxBytes");
+
+            final Optional<Path> second = server.materializeLocalPack(packUrl, cacheDir, expectedSha1, packBytes.length);
+            require(second.isPresent() && second.get().equals(first.get()), "materializeLocalPack hits cached SHA-1 target on repeat");
+
+            final URL wrongPortUrl = new URL("http://127.0.0.1:65432/?token=" + token);
+            final URL unknownTokenUrl = new URL(server.getUrl() + "?token=" + UUID.randomUUID());
+            require(server.materializeLocalPack(wrongPortUrl, cacheDir, expectedSha1, packBytes.length).isEmpty()
+                && server.materializeLocalPack(unknownTokenUrl, cacheDir, expectedSha1, packBytes.length).isEmpty(),
+                "materializeLocalPack ignores foreign URLs and unknown tokens");
+
+            boolean caughtSize = false;
+            try {
+                server.materializeLocalPack(packUrl, cacheDir, expectedSha1, packBytes.length - 1);
+            } catch (final IOException expected) {
+                caughtSize = true;
+            }
+            require(caughtSize, "materializeLocalPack enforces maxBytes limit");
+
+            boolean caughtHash = false;
+            try {
+                server.materializeLocalPack(packUrl, cacheDir, "0000000000000000000000000000000000000000", packBytes.length);
+            } catch (final IOException expected) {
+                caughtHash = true;
+            }
+            require(new ResourcePackLoadStateTracker(user, new ResourcePackLoadStateTracker.Info[0]).loadedFuture().isDone(),
+                "Empty ResourcePackLoadStateTracker completes loadedFuture immediately for zero-pack servers");
+            require(caughtHash, "materializeLocalPack rejects SHA-1 hash mismatches");
+        } finally {
+            server.stop();
+            sentToClient.forEach(ByteBuf::release);
+            channel.finishAndReleaseAll();
+            Files.walk(cacheDir).sorted((a, b) -> b.compareTo(a)).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (final IOException ignored) {
+                }
+            });
+        }
+    }
+
+    private static void verifyRound4BlockStateAndPalette() {
+        final Map<BlockState, Integer> javaStates = BedrockProtocol.MAPPINGS.getJavaBlockStates();
+        final int coarseDirtId = javaStates.get(new BlockState("minecraft", "coarse_dirt", Map.of()));
+
+        // 1. CustomBlockStates: missing menu_category + 2225 IntTag minecraft:connection + placement_direction (16-way)
+        final CompoundTag nonSolidProps = new CompoundTag();
+        final CompoundTag vanillaData = new CompoundTag();
+        vanillaData.putString("block_archetype", "bush_block");
+        nonSolidProps.put("vanilla_block_data", vanillaData);
+        final CompoundTag components = new CompoundTag();
+        final CompoundTag collisionBox = new CompoundTag();
+        collisionBox.putBoolean("enabled", false);
+        components.put("minecraft:collision_box", collisionBox);
+        final CompoundTag lightEmission = new CompoundTag();
+        lightEmission.putByte("emission", (byte) 15);
+        components.put("minecraft:light_emission", lightEmission);
+        nonSolidProps.put("components", components);
+
+        final ListTag<CompoundTag> traits = new ListTag<>(CompoundTag.class);
+        final CompoundTag connectionTrait = new CompoundTag();
+        connectionTrait.putString("name", "minecraft:connection");
+        connectionTrait.put("enabled_states", new IntTag(1)); // cardinal connections
+        traits.add(connectionTrait);
+        final CompoundTag directionTrait = new CompoundTag();
+        directionTrait.putString("name", "minecraft:placement_direction");
+        final CompoundTag dirStates = new CompoundTag();
+        dirStates.putBoolean("minecraft:cardinal_direction", true);
+        directionTrait.put("enabled_states", dirStates);
+        traits.add(directionTrait);
+        nonSolidProps.put("traits", traits);
+
+        final List<CompoundTag> expanded = CustomBlockStates.expand(nonSolidProps);
+        require(expanded.size() == 64 && expanded.get(0).contains("minecraft:connection_north") && expanded.get(0).contains("minecraft:cardinal_direction"),
+            "CustomBlockStates expands 2225 IntTag connection and cardinal traits without menu_category");
+
+        // 2. GeyserBuiltInBlocks & CustomBlockFallbackResolver via BlockStateRewriter
+        final CompoundTag geyserObsidianProps = new CompoundTag();
+        final CompoundTag geyserVanillaData = new CompoundTag();
+        geyVanillaDataPut(geyserVanillaData);
+        geyserObsidianProps.put("vanilla_block_data", geyserVanillaData);
+        final BlockProperties[] definitions = new BlockProperties[] {
+            new BlockProperties("geyser_custom:obsidian", geyserObsidianProps),
+            new BlockProperties("custom:glow_bush", nonSolidProps)
+        };
+        final BlockStateRewriter hashedRewriter = new BlockStateRewriter(definitions, true);
+        final int geyserObsidianId = hashedRewriter.bedrockId(new BlockState("geyser_custom", "obsidian", Map.of()));
+        final int expectedObsidianJavaId = javaStates.get(new BlockState("minecraft", "obsidian", Map.of()));
+        require(geyserObsidianId != -1 && hashedRewriter.javaId(geyserObsidianId) == expectedObsidianJavaId,
+            "GeyserBuiltInBlocks maps geyser_custom:obsidian to exact minecraft:obsidian Java state");
+
+        final int customBushId = hashedRewriter.bedrockId(new BlockState("custom", "glow_bush", Map.of(
+            "minecraft:connection_north", "0", "minecraft:connection_east", "0", "minecraft:connection_south", "0", "minecraft:connection_west", "0",
+            "minecraft:cardinal_direction", "north"
+        )));
+        final int resolvedBushJavaId = hashedRewriter.javaId(customBushId);
+        final BlockState resolvedBushJavaState = BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(resolvedBushJavaId);
+        require(customBushId != -1 && resolvedBushJavaId != coarseDirtId
+            && resolvedBushJavaState != null && !"note_block".equals(resolvedBushJavaState.identifier()),
+            "CustomBlockFallbackResolver avoids coarse_dirt and note_block for non-solid custom blocks");
+
+        // 3. RuntimeBlockPalette: non-hashed 0xFF000000 masking vs hashed collision resolution
+        final CompoundTag stateA = new CompoundTag();
+        stateA.putString("name", "minecraft:stone");
+        stateA.putInt("network_id", 100);
+        final CompoundTag stateB = new CompoundTag();
+        stateB.putString("name", "minecraft:dirt");
+        stateB.putInt("network_id", 100); // intentional collision
+        final List<BedrockBlockState> pair = List.of(BedrockBlockState.fromNbt(stateA), BedrockBlockState.fromNbt(stateB));
+
+        final RuntimeBlockPalette nonHashed = new RuntimeBlockPalette(pair, false);
+        require(nonHashed.resolveId(0x02000001) == 1 && "dirt".equals(nonHashed.state(0x02000001).identifier()),
+            "RuntimeBlockPalette strips non-zero high byte bits when hashedIdentifiers=false");
+
+        final RuntimeBlockPalette hashed = new RuntimeBlockPalette(pair, true);
+        require(hashed.resolveId(0x02000001) == 0x02000001 && hashed.state(100) != null && hashed.state(101) != null
+            && !hashed.state(100).identifier().equals(hashed.state(101).identifier()),
+            "RuntimeBlockPalette skips high-byte masking and linearly probes hash collisions when hashedIdentifiers=true");
+    }
+
+    private static void geyVanillaDataPut(final CompoundTag tag) {
+        tag.putString("block_archetype", "default");
+    }
+
+    private static void verifyRound4InventoryAndMiningParity() throws Exception {
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        final List<ByteBuf> sentToClient = new ArrayList<>();
+        final List<ByteBuf> sentToServer = new ArrayList<>();
+        try {
+            final UserConnectionImpl user = new CapturingUserConnection(channel, sentToClient, sentToServer);
+            final ProtocolPipelineImpl pipeline = new ProtocolPipelineImpl(user);
+            pipeline.add(bedrockProtocol);
+            user.getProtocolInfo().setServerState(State.PLAY);
+            user.getProtocolInfo().setClientState(State.PLAY);
+
+            final GameSessionStorage session = new GameSessionStorage(user);
+            session.setBedrockVanillaVersion(new Semver(ProtocolConstants.BEDROCK_VERSION_NAME));
+            session.setInventoryServerAuthoritative(true);
+            session.setBlockBreakingServerAuthoritative(true);
+            user.put(session);
+            user.put(new BlockStateRewriter(new BlockProperties[0], false));
+            final ItemRewriter itemRewriter = new ItemRewriter(user, new ItemEntry[] {
+                new ItemEntry("minecraft:oak_log", 10, false, ItemVersion.Legacy, null),
+                new ItemEntry("minecraft:oak_planks", 20, false, ItemVersion.Legacy, null),
+                new ItemEntry("minecraft:raw_iron", 30, false, ItemVersion.Legacy, null),
+                new ItemEntry("minecraft:iron_ingot", 31, false, ItemVersion.Legacy, null),
+                new ItemEntry("minecraft:stone", 40, false, ItemVersion.Legacy, null)
+            });
+            user.put(itemRewriter);
+            user.put(new InventoryTransactionRewriter(user));
+            user.put(new ResourcePackStorage(List.of()));
+            final ChunkTracker chunkTracker = new ChunkTracker(user, Dimension.OVERWORLD);
+            user.put(chunkTracker);
+
+            final EntityTracker entityTracker = new EntityTracker(user);
+            user.put(entityTracker);
+            final ClientPlayerEntity player = new ClientPlayerEntity(user, 100L, UUID.randomUUID(),
+                new PlayerAbilities(1L, (byte) 0, (byte) 0, new HashMap<>()));
+            entityTracker.addEntity(player, false);
+            player.setInitiallySpawned();
+            player.setPosition(new Position3f(0.5F, 64F, 0.5F));
+
+            final CraftingDataTracker craftingTracker = new CraftingDataTracker(user);
+            final BedrockItem planksResult = new BedrockItem(20, (short) 0, (byte) 4);
+            final ShapelessRecipe planksRecipe = new ShapelessRecipe(
+                "minecraft:oak_planks", UUID.randomUUID(), "crafting_table", 0,
+                List.of(new ItemDescriptor.DefaultDescriptor(10, -1)), List.of(planksResult)
+            );
+            craftingTracker.updateCraftingDataList(List.of(new CraftingDataStorage(RecipeType.SHAPELESS, 501, planksRecipe)), true);
+            user.put(craftingTracker);
+
+            final InventoryTracker inventoryTracker = new InventoryTracker(user);
+            user.put(inventoryTracker);
+
+            // 1. Consecutive crafting: CreatedOutputContainer (slot 50, amount 0) keeps next craft preview instead of clearing to AIR
+            final BedrockItem startLogs = new BedrockItem(10, (short) 0, (byte) 4);
+            startLogs.setNetId(1);
+            inventoryTracker.getInventoryContainer().setItem(0, startLogs);
+            sendServerboundClick(user, 0, 1, 0, ContainerInput.PICKUP); // open + pickup 4 oak logs
+            sendBedrockContainerOpen(user, (byte) 1, ContainerType.INVENTORY, new BlockPosition(0, 0, 0), player.uniqueId());
+            final BedrockItem gridLogs = new BedrockItem(10, (short) 0, (byte) 3);
+            gridLogs.setNetId(1);
+            inventoryTracker.getHudContainer().setItem(28, gridLogs);
+            sentToClient.forEach(ByteBuf::release);
+            sentToClient.clear();
+            final ByteBuf emptyCreatedSlot = Unpooled.buffer();
+            try {
+                BedrockTypes.UNSIGNED_VAR_INT.write(emptyCreatedSlot, ContainerID.CONTAINER_ID_PLAYER_ONLY_UI.getValue());
+                BedrockTypes.UNSIGNED_VAR_INT.write(emptyCreatedSlot, 50);
+                BedrockTypes.OPTIONAL_FULL_CONTAINER_NAME.write(emptyCreatedSlot, new FullContainerName(ContainerEnumName.CreatedOutputContainer, null));
+                itemRewriter.optionalNewItemType().write(emptyCreatedSlot, null);
+                itemRewriter.newItemType().write(emptyCreatedSlot, BedrockItem.empty());
+                transformClientbound(bedrockProtocol, user, State.PLAY, ClientboundBedrockPackets.INVENTORY_SLOT, emptyCreatedSlot);
+                final BedrockItem refreshedPreview = inventoryTracker.getHudContainer().getItem(50);
+                require(!refreshedPreview.isEmpty() && refreshedPreview.identifier() == 20 && refreshedPreview.amount() == 4,
+                    "INVENTORY_SLOT empty slot 50 refreshes 2x2 craft preview while ingredients remain");
+            } finally {
+                emptyCreatedSlot.release();
+            }
+
+            // 2. Rapid Java CONTAINER_CLOSE(0) -> CONTAINER_CLICK(0) reopen ignores stale Bedrock close echo
+            final ByteBuf javaCloseBuf = Unpooled.buffer();
+            try {
+                Types.VAR_INT.writePrimitive(javaCloseBuf, 0);
+                transformServerbound(bedrockProtocol, user, State.PLAY, ServerboundPackets26_3.CONTAINER_CLOSE, javaCloseBuf);
+            } finally {
+                javaCloseBuf.release();
+            }
+            sendServerboundClick(user, 0, 1, 0, ContainerInput.PICKUP);
+            sendBedrockContainerClose(user, (byte) 1, ContainerType.INVENTORY, false); // stale close from prior close race
+            sendBedrockContainerOpen(user, (byte) 2, ContainerType.INVENTORY, new BlockPosition(0, 0, 0), player.uniqueId());
+            require(inventoryTracker.getCurrentContainer() != null && inventoryTracker.getCurrentContainer().containerId() == 2,
+                "Rapid close/reopen keeps inventory open instead of silently closing");
+
+            // 3. FurnaceContainer output slot 2 rejects non-empty canPlaceItem (blocking SWAP onto non-empty hotbar)
+            final FurnaceContainer furnace = new FurnaceContainer(user, (byte) 3, com.viaversion.viaversion.libs.mcstructs.text.TextComponent.of("Furnace"), new BlockPosition(0, 64, 0));
+            require(!furnace.canPlaceItem(2, new BedrockItem(30), 1) && furnace.canPlaceItem(2, BedrockItem.empty(), 0),
+                "FurnaceContainer rejects placing items into output slot 2");
+
+            // 4. Boar BadPacketB pitch clamping & same-tick double Creative block breaking
+            final ByteBuf rotBuf = Unpooled.buffer();
+            try {
+                rotBuf.writeFloat(550.0F); // unwrapped yaw
+                rotBuf.writeFloat(-120.0F); // out-of-range pitch
+                rotBuf.writeByte(1); // onGround
+                transformServerbound(bedrockProtocol, user, State.PLAY, ServerboundPackets26_3.MOVE_PLAYER_ROT, rotBuf);
+                require(player.rotation().x() >= -90.0F && player.rotation().x() <= 90.0F
+                    && player.rotation().y() >= -180.0F && player.rotation().y() < 180.0F,
+                    "MOVE_PLAYER_ROT wraps yaw and clamps pitch to [-90, 90] for Boar BadPacketB");
+            } finally {
+                rotBuf.release();
+            }
+
+            player.abilities().getOrCreateCacheLayer().setAbility(AbilitiesIndex.Mine, true);
+            player.setGameType(GameType.Creative);
+            chunkTracker.createChunk(0, 0, 0);
+            final int stoneId = user.get(BlockStateRewriter.class).bedrockId(BedrockBlockState.STONE);
+            final BlockPosition posA = new BlockPosition(1, 64, 1);
+            final BlockPosition posB = new BlockPosition(2, 64, 1);
+            chunkTracker.handleBlockChange(posA, 0, stoneId);
+            chunkTracker.handleBlockChange(posB, 0, stoneId);
+            sendServerboundPlayerAction(user, PlayerActionAction.START_DESTROY_BLOCK, posA, 1, 1);
+            sendServerboundPlayerAction(user, PlayerActionAction.START_DESTROY_BLOCK, posB, 1, 2);
+            require(player.pendingBlockBreakInteraction() != null && posA.equals(player.pendingBlockBreakInteraction().position()),
+                "First same-tick Creative break keeps its PerformItemInteraction intact while second defers");
+
+            final PacketWrapperImpl tick1 = sendClientTickEnd(user);
+            require(!tick1.isCancelled() && tick1.getPacketType() == ServerboundBedrockPackets.PLAYER_AUTH_INPUT,
+                "First CLIENT_TICK_END transforms into PLAYER_AUTH_INPUT for first Creative break");
+            final PacketWrapperImpl tick2 = sendClientTickEnd(user);
+            require(!tick2.isCancelled() && tick2.getPacketType() == ServerboundBedrockPackets.PLAYER_AUTH_INPUT
+                && player.pendingBlockBreakInteraction() == null && player.authInputBlockActions().isEmpty(),
+                "Second CLIENT_TICK_END flushes deferred Creative break cleanly");
+
+            // 5. Survival target switch emits AbortDestroyBlock for previous target
+            player.setGameType(GameType.Survival);
+            chunkTracker.handleBlockChange(posA, 0, stoneId);
+            chunkTracker.handleBlockChange(posB, 0, stoneId);
+            sendServerboundPlayerAction(user, PlayerActionAction.START_DESTROY_BLOCK, posA, 1, 3);
+            sendServerboundPlayerAction(user, PlayerActionAction.START_DESTROY_BLOCK, posB, 1, 4);
+            require(player.authInputBlockActions().stream().anyMatch(a -> a.action() == PlayerActionType.AbortDestroyBlock && posA.equals(a.position()))
+                && player.blockBreakingInfo() != null && posB.equals(player.blockBreakingInfo().position()),
+                "Survival target switch emits AbortDestroyBlock for previous target before starting next target");
+        } finally {
+            sentToClient.forEach(ByteBuf::release);
+            sentToServer.forEach(ByteBuf::release);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static void sendServerboundPlayerAction(final UserConnectionImpl user, final PlayerActionAction action,
+                                                    final BlockPosition position, final int face, final int sequence) throws Exception {
+        final ByteBuf buf = Unpooled.buffer();
+        try {
+            Types.VAR_INT.writePrimitive(buf, action.ordinal());
+            Types.BLOCK_POSITION1_14.write(buf, position);
+            buf.writeByte(face);
+            Types.VAR_INT.writePrimitive(buf, sequence);
+            transformServerbound(bedrockProtocol, user, State.PLAY, ServerboundPackets26_3.PLAYER_ACTION, buf);
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static PacketWrapperImpl sendClientTickEnd(final UserConnectionImpl user) throws Exception {
+        final ByteBuf buf = Unpooled.buffer();
+        try {
+            final PacketWrapperImpl wrapper = new PacketWrapperImpl(ServerboundPackets26_3.CLIENT_TICK_END.getId(), buf, user);
+            try {
+                bedrockProtocol.transform(Direction.SERVERBOUND, State.PLAY, wrapper);
+            } catch (final CancelException ignored) {
+            }
+            return wrapper;
+        } finally {
+            buf.release();
         }
     }
 

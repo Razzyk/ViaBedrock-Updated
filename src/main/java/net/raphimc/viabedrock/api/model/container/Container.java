@@ -457,7 +457,8 @@ public abstract class Container {
         if ((button < 0 || button > 8) && button != 40) {
             return null;
         }
-        if (this.isResultSlot(javaSlot)) {
+        if (this.isResultSlot(javaSlot) && this.type != ContainerType.FURNACE
+                && this.type != ContainerType.BLAST_FURNACE && this.type != ContainerType.SMOKER) {
             return null;
         }
 

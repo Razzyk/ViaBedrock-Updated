@@ -20,6 +20,7 @@ package net.raphimc.viabedrock.api.model.container;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
+import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
@@ -51,6 +52,15 @@ public final class CraftingGrid {
     public static void refreshPreview(final UserConnection user, final Container grid) {
         final CraftingDataStorage recipe = user.get(CraftingDataTracker.class).getRecipeData(grid, "crafting_table");
         grid.setItem(grid.bedrockSlot(0), result(recipe));
+    }
+
+    public static void sendPreviewSlot(final UserConnection user, final Container grid) {
+        final PacketWrapper previewSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, user);
+        previewSlot.write(Types.VAR_INT, Byte.toUnsignedInt(grid.javaContainerId()));
+        previewSlot.write(Types.VAR_INT, 0);
+        previewSlot.write(Types.SHORT, (short) 0);
+        previewSlot.write(VersionedTypes.V26_3.item, grid.getJavaItem(grid.bedrockSlot(0)));
+        previewSlot.send(BedrockProtocol.class);
     }
 
     public static boolean take(final UserConnection user, final Container grid, final int inputs,
@@ -128,7 +138,8 @@ public final class CraftingGrid {
             final Container destContainer = button == 40 ? offhand : playerInventory;
             final int destSlot = button == 40 ? 0 : button;
             final BedrockItem destItem = destContainer.getItem(destSlot);
-            if (!canFit(destItem, result, maxStackSize)) {
+            if (!canFit(destItem, result, maxStackSize)
+                || !destContainer.canPlaceItem(destSlot, result, result.amount())) {
                 return false;
             }
             craftCount = 1;
@@ -178,7 +189,7 @@ public final class CraftingGrid {
 
         actions.add(0, new ItemStackRequestAction.CraftRecipeAction(recipe.networkId(), craftCount));
         actions.add(1, new ItemStackRequestAction.CraftResultsDeprecatedAction(
-            List.of(new ItemStackRequestAction.CraftResultItem(resultIdentifier, result.copy())), 1));
+            List.of(new ItemStackRequestAction.CraftResultItem(resultIdentifier, result.copy())), craftCount));
         final ItemStackRequestInfo request = new ItemStackRequestInfo(requestId, actions, List.of(), TextProcessingEventOrigin.unknown);
         for (int javaSlot = 1; javaSlot <= inputs; javaSlot++) {
             final int slot = grid.bedrockSlot(javaSlot);
@@ -190,7 +201,11 @@ public final class CraftingGrid {
         refreshPreview(user, grid);
         requests.addRequest(new InventoryRequestStorage(request, revision, previousCursor, previousContainers));
         PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[] {request});
-        inventory.resyncJavaInventory();
+        if (requests.hasQueuedClicks()) {
+            sendPreviewSlot(user, grid);
+        } else {
+            inventory.resyncJavaInventory();
+        }
         return true;
     }
 
@@ -227,6 +242,11 @@ public final class CraftingGrid {
             if (existing.isEmpty()) {
                 continue;
             }
+            if (!grid.canTakeItem(bedrockSlot, existing.amount())) {
+                restoreContainers(grid, previousGrid, playerInventory, previousInventory);
+                sendGhostRecipe(user, javaContainerId, recipeEntry);
+                return false;
+            }
             final int maxStack = itemRewriter.maxStackSize(existing);
             for (boolean mergePass : new boolean[] {true, false}) {
                 for (int invSlot = 0; invSlot < playerInventory.size() && !existing.isEmpty(); invSlot++) {
@@ -239,7 +259,7 @@ public final class CraftingGrid {
                         continue;
                     }
                     final int count = Math.min(existing.amount(), maxStack - dest.amount());
-                    if (count <= 0) {
+                    if (count <= 0 || !playerInventory.canPlaceItem(invSlot, existing, count)) {
                         continue;
                     }
                     final int destNetId = dest.isEmpty() ? 0 : (invCreatedInRequest[invSlot] ? requestId : dest.netIdOrZero());
@@ -287,7 +307,8 @@ public final class CraftingGrid {
                 int foundSlot = -1;
                 for (int invSlot = 0; invSlot < playerInventory.size(); invSlot++) {
                     final BedrockItem candidate = playerInventory.getItem(invSlot);
-                    if (candidate.isEmpty() || remainingInInv[invSlot] - roundTake[invSlot] <= 0) {
+                    if (candidate.isEmpty() || remainingInInv[invSlot] - roundTake[invSlot] <= 0
+                        || !playerInventory.canTakeItem(invSlot, 1)) {
                         continue;
                     }
                     if (!descriptor.matchesItem(user, candidate)) {
@@ -360,7 +381,11 @@ public final class CraftingGrid {
         refreshPreview(user, grid);
         requests.addRequest(new InventoryRequestStorage(request, 0, previousCursor, List.of(previousGrid, previousInventory)));
         PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[] {request});
-        inventory.resyncJavaInventory();
+        if (requests.hasQueuedClicks()) {
+            sendPreviewSlot(user, grid);
+        } else {
+            inventory.resyncJavaInventory();
+        }
         return true;
     }
 

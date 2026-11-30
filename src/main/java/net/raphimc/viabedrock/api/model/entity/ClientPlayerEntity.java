@@ -40,6 +40,7 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.GameMode;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.InteractionHand;
+import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.EntityAttribute;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
 import net.raphimc.viabedrock.protocol.model.Position2f;
@@ -79,6 +80,8 @@ public class ClientPlayerEntity extends PlayerEntity {
     private boolean prevOnGround;
     private final Set<PlayerAuthInputData> authInputData = EnumSet.noneOf(PlayerAuthInputData.class);
     private final List<AuthInputBlockAction> authInputBlockActions = new ArrayList<>();
+    private final List<AuthInputBlockAction> nextAuthInputBlockActions = new ArrayList<>();
+    private final Deque<DeferredBlockBreak> deferredBlockBreaks = new ArrayDeque<>();
     private Set<InputFlag> inputFlags = EnumSet.noneOf(InputFlag.class);
     private Set<InputFlag> prevInputFlags = EnumSet.noneOf(InputFlag.class);
     private boolean horizontalCollision;
@@ -103,6 +106,8 @@ public class ClientPlayerEntity extends PlayerEntity {
     private int suppressedSwingTick = -1;
     private boolean usingItem;
     private BlockBreakingInfo blockBreakingInfo;
+    private BlockBreakingInfo blockBreakingAfterClose;
+    private boolean closingCompletedBlockBreak;
     private PendingBlockBreakInteraction pendingBlockBreakInteraction;
 
     public ClientPlayerEntity(final UserConnection user, final long runtimeId, final UUID javaUuid, final PlayerAbilities abilities) {
@@ -314,6 +319,86 @@ public class ClientPlayerEntity extends PlayerEntity {
     public void addAuthInputBlockAction(final AuthInputBlockAction blockAction) {
         this.authInputData.add(PlayerAuthInputData.PerformBlockActions);
         this.authInputBlockActions.add(blockAction);
+    }
+
+    public void addNextAuthInputBlockAction(final AuthInputBlockAction blockAction) {
+        this.nextAuthInputBlockActions.add(blockAction);
+    }
+
+    public boolean isClosingCompletedBlockBreak() {
+        return this.closingCompletedBlockBreak
+            || this.nextAuthInputBlockActions.stream().anyMatch(action -> action.action() == PlayerActionType.AbortDestroyBlock);
+    }
+
+    public BlockBreakingInfo blockBreakingAfterClose() {
+        return this.blockBreakingAfterClose;
+    }
+
+    public void startBlockBreakingAfterClose(final BlockBreakingInfo breaking) {
+        this.blockBreakingInfo = null;
+        this.blockBreakingAfterClose = breaking;
+    }
+
+    public void updateBlockBreakingAfterClose(final BlockPosition position, final Direction direction) {
+        if (this.blockBreakingAfterClose != null && this.blockBreakingAfterClose.position().equals(position)) {
+            this.blockBreakingAfterClose = new BlockBreakingInfo(position, direction);
+        }
+    }
+
+    public boolean canQueueImmediateBreak() {
+        return !this.isClosingCompletedBlockBreak()
+            && this.pendingBlockBreakInteraction == null
+            && this.deferredBlockBreaks.isEmpty();
+    }
+
+    public void queueDeferredBlockBreak(final DeferredBlockBreak deferredBreak) {
+        this.deferredBlockBreaks.addLast(deferredBreak);
+    }
+
+    public Deque<DeferredBlockBreak> deferredBlockBreaks() {
+        return this.deferredBlockBreaks;
+    }
+
+    public void completeAuthInputFrame() {
+        this.authInputData.clear();
+        this.authInputBlockActions.clear();
+        this.pendingBlockBreakInteraction = null;
+        this.closingCompletedBlockBreak = false;
+
+        for (final AuthInputBlockAction action : this.nextAuthInputBlockActions) {
+            this.addAuthInputBlockAction(action);
+            this.closingCompletedBlockBreak |= action.action() == PlayerActionType.AbortDestroyBlock;
+        }
+        this.nextAuthInputBlockActions.clear();
+
+        if (!this.closingCompletedBlockBreak && this.blockBreakingAfterClose != null) {
+            this.blockBreakingInfo = this.blockBreakingAfterClose;
+            this.blockBreakingAfterClose = null;
+            this.addAuthInputBlockAction(new AuthInputBlockAction(
+                PlayerActionType.StartDestroyBlock,
+                this.blockBreakingInfo.position(),
+                this.blockBreakingInfo.direction().ordinal()
+            ));
+        } else if (!this.closingCompletedBlockBreak && !this.deferredBlockBreaks.isEmpty()) {
+            final DeferredBlockBreak nextBreak = this.deferredBlockBreaks.pollFirst();
+            for (final AuthInputBlockAction action : nextBreak.actions()) {
+                this.addAuthInputBlockAction(action);
+            }
+            this.nextAuthInputBlockActions.addAll(nextBreak.nextActions());
+            this.setPendingBlockBreakInteraction(nextBreak.interaction());
+        }
+    }
+
+    public void clearAuthInputState() {
+        this.authInputData.clear();
+        this.authInputBlockActions.clear();
+        this.nextAuthInputBlockActions.clear();
+        this.deferredBlockBreaks.clear();
+        this.pendingBlockBreakInteraction = null;
+        this.blockBreakingInfo = null;
+        this.blockBreakingAfterClose = null;
+        this.closingCompletedBlockBreak = false;
+        this.shieldBlockingHand = null;
     }
 
     @Override
@@ -543,6 +628,7 @@ public class ClientPlayerEntity extends PlayerEntity {
     }
 
     public void setBlockBreakingInfo(final BlockBreakingInfo blockBreakingInfo) {
+        this.blockBreakingAfterClose = null;
         this.blockBreakingInfo = blockBreakingInfo;
     }
 
@@ -746,7 +832,10 @@ public class ClientPlayerEntity extends PlayerEntity {
     public record BlockBreakingInfo(BlockPosition position, Direction direction) {
     }
 
-    public record PendingBlockBreakInteraction(BlockPosition position, int face, int blockRuntimeId) {
+    public record PendingBlockBreakInteraction(BlockPosition position, int face, int blockRuntimeId, int hotbarSlot, BedrockItem heldItem) {
+    }
+
+    public record DeferredBlockBreak(List<AuthInputBlockAction> actions, List<AuthInputBlockAction> nextActions, PendingBlockBreakInteraction interaction) {
     }
 
     public record AuthInputBlockAction(PlayerActionType action, BlockPosition position, int direction) {

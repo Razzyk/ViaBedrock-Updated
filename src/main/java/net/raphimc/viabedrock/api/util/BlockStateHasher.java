@@ -24,6 +24,7 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
+import java.util.Collections;
 import java.util.TreeMap;
 
 public final class BlockStateHasher {
@@ -34,9 +35,10 @@ public final class BlockStateHasher {
             return -2;
         }
 
+        final CompoundTag statesTag = blockStateTag.getCompoundTag("states");
         final CompoundTag cleanedBlockStateTag = new CompoundTag();
         cleanedBlockStateTag.put("name", blockStateTag.get("name"));
-        cleanedBlockStateTag.put("states", new CompoundTag(new TreeMap<>(blockStateTag.getCompoundTag("states").getValue())));
+        cleanedBlockStateTag.put("states", new CompoundTag(new TreeMap<>(statesTag != null ? statesTag.getValue() : Collections.emptyMap())));
 
         final ByteBuf byteBuf = Unpooled.buffer();
         try {

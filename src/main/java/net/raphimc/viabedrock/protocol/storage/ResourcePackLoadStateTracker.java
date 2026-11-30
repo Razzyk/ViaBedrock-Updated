@@ -58,6 +58,9 @@ public class ResourcePackLoadStateTracker extends StoredObject {
             this.requests.put(info.key(), info);
         }
         this.remainingResourcePackCount.set(this.requests.size());
+        if (this.requests.isEmpty()) {
+            this.loadFuture.complete(null);
+        }
     }
 
     public Info getRequest(final ResourcePack.Key key) {
@@ -165,6 +168,10 @@ public class ResourcePackLoadStateTracker extends StoredObject {
     }
 
     public CompletableFuture<Void> loadRequestedResourcePacks() {
+        if (this.requests.isEmpty()) {
+            this.loadFuture.complete(null);
+            return this.loadFuture;
+        }
         final List<Callable<Void>> asyncTasks = new ArrayList<>();
         final List<ResourcePack.Key> downloadList = Collections.synchronizedList(new ArrayList<>());
         for (Info info : this.requests.values()) {

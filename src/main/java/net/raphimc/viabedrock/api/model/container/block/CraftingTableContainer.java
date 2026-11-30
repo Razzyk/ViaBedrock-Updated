@@ -27,7 +27,6 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerTyp
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
-import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 
 public class CraftingTableContainer extends Container {
 
@@ -75,9 +74,11 @@ public class CraftingTableContainer extends Container {
         }
         final boolean handled = super.handleClick(revision, javaSlot, button, action);
         final boolean isDragStep = action == ContainerInput.QUICK_CRAFT && (button & 3) != 2;
-        if (handled && !isDragStep) {
+        if (handled && !isDragStep && ((javaSlot >= 1 && javaSlot <= 9)
+            || action == ContainerInput.QUICK_CRAFT || action == ContainerInput.PICKUP_ALL
+            || action == ContainerInput.QUICK_MOVE)) {
             CraftingGrid.refreshPreview(this.user, this);
-            this.user.get(InventoryTracker.class).resyncJavaInventory();
+            CraftingGrid.sendPreviewSlot(this.user, this);
         }
         return handled;
     }

@@ -132,7 +132,7 @@ public class InventoryContainer extends Container {
         if (handled && !isDragStep
             && ((javaSlot >= 1 && javaSlot <= 4) || action == ContainerInput.QUICK_CRAFT || action == ContainerInput.PICKUP_ALL)) {
             CraftingGrid.refreshPreview(this.user, inventory.getHudContainer());
-            inventory.resyncJavaInventory();
+            CraftingGrid.sendPreviewSlot(this.user, inventory.getHudContainer());
         }
         return handled;
     }

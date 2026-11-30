@@ -286,6 +286,12 @@ public final class InventoryPackets {
                     wrapper.cancel();
                     return;
                 }
+                final boolean refreshCraftingPreview = (container == inventoryTracker.getHudContainer()
+                    && ((slot >= 28 && slot <= 31) || (slot == 50 && item.isEmpty())))
+                    || (container instanceof CraftingTableContainer && ((slot >= 32 && slot <= 40) || (slot == 50 && item.isEmpty())));
+                if (slot == 50 && refreshCraftingPreview) {
+                    CraftingGrid.refreshPreview(wrapper.user(), container);
+                }
                 if ((container.type() == ContainerType.HUD && slot == 0) || bundleOnCursor) { // cursor item
                     wrapper.setPacketType(ClientboundPackets26_3.SET_CURSOR_ITEM);
                 } else {
@@ -294,8 +300,7 @@ public final class InventoryPackets {
                     wrapper.write(Types.SHORT, (short) container.javaSlot(slot)); // slot
                 }
                 wrapper.write(VersionedTypes.V26_3.item, container.getJavaItem(slot)); // item
-                if ((container == inventoryTracker.getHudContainer() && slot >= 28 && slot <= 31)
-                    || (container instanceof CraftingTableContainer && slot >= 32 && slot <= 40)) {
+                if (slot != 50 && refreshCraftingPreview) {
                     CraftingGrid.refreshPreview(wrapper.user(), container);
                     final PacketWrapper previewSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, wrapper.user());
                     previewSlot.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId()));

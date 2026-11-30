@@ -25,6 +25,7 @@ import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
+import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 
 public class FurnaceContainer extends Container {
@@ -45,6 +46,14 @@ public class FurnaceContainer extends Container {
             case 2 -> new FullContainerName(ContainerEnumName.FurnaceResultContainer, null);
             default -> throw new IllegalArgumentException("Invalid slot for Furnace Container: " + slot);
         };
+    }
+
+    @Override
+    public boolean canPlaceItem(final int slot, final BedrockItem item, final int amount) {
+        if (slot == 2 && !item.isEmpty()) {
+            return false;
+        }
+        return super.canPlaceItem(slot, item, amount);
     }
 
     @Override

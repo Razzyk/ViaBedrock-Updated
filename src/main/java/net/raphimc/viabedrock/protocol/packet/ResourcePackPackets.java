@@ -189,7 +189,9 @@ public final class ResourcePackPackets {
             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received duplicate RESOURCE_PACK_STACK");
             return;
         }
-        final CompletableFuture<Void> ready = shouldTranslate(user) ? loadStateTracker.loadedFuture() : CompletableFuture.completedFuture(null);
+        final CompletableFuture<Void> ready = !keys.isEmpty() && shouldTranslate(user)
+            ? loadStateTracker.loadedFuture()
+            : CompletableFuture.completedFuture(null);
         ready.whenCompleteAsync((ignored, loadError) -> {
             if (user.getChannel() == null || !user.getChannel().isActive() || user.get(ResourcePackLoadStateTracker.class) != loadStateTracker) {
                 return;

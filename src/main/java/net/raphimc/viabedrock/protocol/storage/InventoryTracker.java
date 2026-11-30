@@ -34,6 +34,7 @@ import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.ChestContainer;
 import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.api.model.container.InputContainer;
+import net.raphimc.viabedrock.api.model.container.InventoryPlacement;
 import net.raphimc.viabedrock.api.model.container.block.CrafterContainer;
 import net.raphimc.viabedrock.api.model.container.block.HopperContainer;
 import net.raphimc.viabedrock.api.model.container.dynamic.BundleContainer;
@@ -45,19 +46,24 @@ import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.model.container.player.OffhandContainer;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InteractPacketPayload_Action;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ModalFormCancelReason;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.TextProcessingEventOrigin;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomItemTags;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
+import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
+import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestInfo;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +92,8 @@ public class InventoryTracker extends StoredObject {
     private boolean localInventoryOpen = false;
     private boolean pendingInventoryOpen = false;
     private boolean closeInventoryAfterOpen = false;
+    private int ignoredInventoryCloses = 0;
+    private long ignoredInventoryCloseExpiresMillis = 0L;
     private ScheduledFuture<?> pendingInventoryOpenFallback = null;
 
     public InventoryTracker(final UserConnection user) {
@@ -151,7 +159,9 @@ public class InventoryTracker extends StoredObject {
             && this.matchesCurrentContainerName(containerName, slot)) {
             return this.currentContainer;
         }
-        if (containerName.name() == ContainerEnumName.CraftingInputContainer || containerName.name() == ContainerEnumName.CraftingOutputPreviewContainer) {
+        if (containerName.name() == ContainerEnumName.CraftingInputContainer
+            || containerName.name() == ContainerEnumName.CraftingOutputPreviewContainer
+            || containerName.name() == ContainerEnumName.CreatedOutputContainer) {
             return this.hudContainer;
         }
         return null;
@@ -222,6 +232,8 @@ public class InventoryTracker extends StoredObject {
             return false;
         }
         if (this.pendingCloseContainer instanceof InventoryContainer) {
+            this.ignoredInventoryCloses++;
+            this.ignoredInventoryCloseExpiresMillis = System.currentTimeMillis() + PENDING_CLOSE_TIMEOUT_MS;
             this.pendingCloseContainer = null;
             this.pendingCloseSinceMillis = 0L;
         }
@@ -249,7 +261,7 @@ public class InventoryTracker extends StoredObject {
         this.pendingInventoryOpen = false;
         this.pendingCloseContainer = null;
         this.pendingCloseSinceMillis = 0L;
-        if (this.currentContainer != null && !(this.currentContainer instanceof InventoryContainer)) {
+        if (this.currentContainer != null) {
             this.currentContainer.cancelDrag();
         }
         this.localInventoryOpen = false;
@@ -356,6 +368,18 @@ public class InventoryTracker extends StoredObject {
                     this.hudContainer.setItem(0, BedrockItem.empty());
                 }
                 return null;
+            }
+            if (this.pendingCloseContainer == null && containerId == this.inventoryContainer.containerId()) {
+                if (this.ignoredInventoryCloses > 0 && System.currentTimeMillis() <= this.ignoredInventoryCloseExpiresMillis) {
+                    this.ignoredInventoryCloses--;
+                    if (this.ignoredInventoryCloses == 0) {
+                        this.ignoredInventoryCloseExpiresMillis = 0L;
+                    }
+                    return null;
+                }
+                if (this.pendingInventoryOpen && this.currentContainer == null) {
+                    return null;
+                }
             }
             if (this.pendingCloseContainer == null && this.currentContainer != null && !this.localInventoryOpen
                 && containerId == this.currentContainer.containerId()) {
@@ -589,10 +613,91 @@ public class InventoryTracker extends StoredObject {
         if (this.currentContainer != null) {
             this.currentContainer.cancelDrag();
         }
-        this.hudContainer.setItem(0, BedrockItem.empty());
-        this.hudContainer.clearCraftingSlots();
         this.currentContainer = null;
         this.localInventoryOpen = false;
+        final GameSessionStorage gameSession = this.user().get(GameSessionStorage.class);
+        final InventoryRequestTracker requestTracker = this.user().get(InventoryRequestTracker.class);
+        if (gameSession != null && gameSession.isInventoryServerAuthoritative()
+                && requestTracker != null && this.hasTemporaryHudItems()) {
+            requestTracker.queueClick(this::returnTemporaryHudItems);
+            return;
+        }
+        this.hudContainer.setItem(0, BedrockItem.empty());
+        this.hudContainer.clearCraftingSlots();
+    }
+
+    private boolean hasTemporaryHudItems() {
+        if (!this.hudContainer.getItem(0).isEmpty()) {
+            return true;
+        }
+        for (int slot = 28; slot <= 31; slot++) {
+            if (!this.hudContainer.getItem(slot).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void returnTemporaryHudItems() {
+        final GameSessionStorage gameSession = this.user().get(GameSessionStorage.class);
+        if (gameSession == null || !gameSession.isInventoryServerAuthoritative()) {
+            this.hudContainer.setItem(0, BedrockItem.empty());
+            this.hudContainer.clearCraftingSlots();
+            return;
+        }
+        final int[] slots = new int[]{0, 28, 29, 30, 31};
+        final InventoryRequestTracker requests = this.user().get(InventoryRequestTracker.class);
+        final int requestId = requests.nextRequestId();
+        final Container previousCursor = this.hudContainer.copy();
+        final Container previousInventory = this.inventoryContainer.copy();
+        final List<ItemStackRequestAction> actions = new ArrayList<>();
+        final boolean[] createdInRequest = new boolean[this.inventoryContainer.size()];
+        for (int slot : slots) {
+            final BedrockItem item = this.hudContainer.getItem(slot);
+            if (item.isEmpty()) {
+                continue;
+            }
+            if (item.netId() == null) {
+                this.hudContainer.setItem(slot, BedrockItem.empty());
+                continue;
+            }
+            final InventoryPlacement.ReturnedInput returned = InventoryPlacement.returnInput(
+                item, this.inventoryContainer.getItems(), this.user().get(ItemRewriter.class)::maxStackSize, true);
+            if (returned == null) {
+                continue;
+            }
+            for (InventoryPlacement.ReturnTransfer transfer : returned.transfers()) {
+                final BedrockItem destination = this.inventoryContainer.getItem(transfer.destination());
+                final int destNetId = destination.isEmpty() ? 0
+                    : (createdInRequest[transfer.destination()] ? requestId : destination.netIdOrZero());
+                actions.add(new ItemStackRequestAction.PlaceAction(
+                    transfer.amount(),
+                    this.hudContainer.requestSlotInfo(slot, item.netId()),
+                    this.inventoryContainer.requestSlotInfo(transfer.destination(), destNetId)
+                ));
+                if (destination.isEmpty()) {
+                    createdInRequest[transfer.destination()] = true;
+                }
+            }
+            if (returned.dropped() > 0) {
+                actions.add(new ItemStackRequestAction.DropAction(
+                    returned.dropped(),
+                    this.hudContainer.requestSlotInfo(slot, item.netId()),
+                    false
+                ));
+            }
+            this.inventoryContainer.setItems(returned.inventory());
+            this.hudContainer.setItem(slot, BedrockItem.empty());
+        }
+        if (!actions.isEmpty()) {
+            final ItemStackRequestInfo request = new ItemStackRequestInfo(
+                requestId, actions, List.of(), TextProcessingEventOrigin.unknown);
+            requests.addRequest(new InventoryRequestStorage(request, 0, previousCursor, List.of(previousInventory)));
+            PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user(), new ItemStackRequestInfo[]{request});
+            this.resyncJavaInventory();
+        }
+        this.hudContainer.setItem(0, BedrockItem.empty());
+        this.hudContainer.clearCraftingSlots();
     }
 
     private void flushPendingInventoryActions() {
