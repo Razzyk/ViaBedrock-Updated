@@ -46,6 +46,7 @@ Here is an overview of the current and planned features in ViaBedrock.
 - [x] Basic entity mounting
 - [x] Player abilities
 - [x] Movement
+- [ ] Compatibility with Simulation Anticheats
 - [x] Client-Authoritative Inventory
 - [x] Server-Authoritative Inventory
 - [x] Basic item data translation
