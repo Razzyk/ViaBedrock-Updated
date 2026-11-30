@@ -27,20 +27,25 @@ import net.raphimc.viabedrock.protocol.model.FullContainerName;
 
 public class HudContainer extends InventoryRedirectContainer {
 
-    private static final int LEGACY_SIZE = 54;
-
     public HudContainer(final UserConnection user) {
         super(user, (byte) ContainerID.CONTAINER_ID_PLAYER_ONLY_UI.getValue(), ContainerType.HUD, 57);
     }
 
     @Override
     public boolean setItems(final BedrockItem[] items) {
-        if (items.length == LEGACY_SIZE) {
-            final BedrockItem[] expanded = BedrockItem.emptyArray(this.size());
-            System.arraycopy(items, 0, expanded, 0, items.length);
-            return super.setItems(expanded);
+        if (items.length != this.size()) {
+            final BedrockItem[] normalized = BedrockItem.emptyArray(this.size());
+            System.arraycopy(items, 0, normalized, 0, Math.min(items.length, normalized.length));
+            return super.setItems(normalized);
         }
         return super.setItems(items);
+    }
+
+    public void clearCraftingSlots() {
+        for (int slot = 28; slot <= 31; slot++) {
+            this.setStoredItem(slot, BedrockItem.empty());
+        }
+        this.setStoredItem(50, BedrockItem.empty());
     }
 
     @Override
@@ -48,7 +53,7 @@ public class HudContainer extends InventoryRedirectContainer {
         // TODO: Crafting output slot
         if (slot == 0) {
             return new FullContainerName(ContainerEnumName.CursorContainer, null);
-        } else if (slot >= 28 && slot <= 31) {
+        } else if (slot >= 28 && slot <= 40) {
             return new FullContainerName(ContainerEnumName.CraftingInputContainer, null);
         } else if (slot == 50) {
             return new FullContainerName(ContainerEnumName.CraftingOutputPreviewContainer, null);

@@ -239,6 +239,7 @@ public enum MinecraftPacketIds {
     ClientboundTextureShiftPacket(336),
     VoxelShapesPacket(337),
     CameraSplinePacket(338),
+    CameraAimAssistActorPriorityPacket(339),
     ResourcePacksReadyForValidationPacket(340),
     LocatorBarPacket(341),
     PartyChangedPacket(342),
@@ -247,9 +248,11 @@ public enum MinecraftPacketIds {
     ServerStoreInfoPacket(346),
     ServerPresenceInfoPacket(347),
     ClientboundUpdateSoundDataPacket(348),
+    ClientboundMatchmakingStatePacket(353),
     ServerboundStonecutterSetRecipePacket(354),
     ClientboundStonecutterSetRecipePacket(355),
     SetPassengerOfBlockPacket(357),
+    ClientboundPlayAudioContentPacket(359),
     ;
 
     private static final Int2ObjectMap<MinecraftPacketIds> BY_VALUE = new Int2ObjectOpenHashMap<>();

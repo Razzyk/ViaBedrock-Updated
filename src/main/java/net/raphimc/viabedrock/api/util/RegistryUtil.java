@@ -36,6 +36,19 @@ public final class RegistryUtil {
         throw new IllegalArgumentException("Entry not found in registry");
     }
 
+    public static int getRegistryIndex(final CompoundTag registry, final String key) {
+        if (registry != null) {
+            int index = 0;
+            for (Map.Entry<String, Tag> entry : registry.entrySet()) {
+                if (entry.getKey().equals(key)) {
+                    return index;
+                }
+                index++;
+            }
+        }
+        return -1;
+    }
+
     private RegistryUtil() {
     }
 

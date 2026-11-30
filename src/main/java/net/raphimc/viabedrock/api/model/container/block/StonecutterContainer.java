@@ -27,7 +27,6 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets
 
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
-import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
@@ -95,80 +94,120 @@ public class StonecutterContainer extends Container {
     public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
         boolean result = false;
         if (javaSlot != 1) {
-            // Handle click first so we update the crafting grid before checking for a recipe
             result = super.handleClick(revision, javaSlot, button, action);
         }
 
-        if (javaSlot == 0 || javaSlot == 1) {
-            this.updateRecipeData(this.getItem(3));
-        } else {
-            return result;
-        }
+        this.updateRecipeData(this.getItem(3));
 
         if (this.selectedRecipe < 0 || this.selectedRecipe >= this.currentRecipes.size()) {
+            this.sendOutputSlot(BedrockItem.empty());
             return result;
         }
 
-        final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
         final CraftingDataStorage craftingDataStorage = this.currentRecipes.get(this.selectedRecipe);
         BedrockItem resultItem = BedrockItem.empty();
         if (craftingDataStorage != null) {
-            // Valid recipe found, show output
             switch (craftingDataStorage.type()) {
                 case SHAPELESS -> resultItem = ((ShapelessRecipe) craftingDataStorage.recipe()).getResults().get(0);
                 default -> ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Unknown recipe type for stonecutter: " + craftingDataStorage.type());
             }
         }
 
-        final PacketWrapper containerSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, user);
-        containerSlot.write(Types.VAR_INT, (int) this.containerId());
-        containerSlot.write(Types.VAR_INT, 0); // Revision
-        containerSlot.write(Types.SHORT, (short) 1); // Output slot
-        containerSlot.write(VersionedTypes.V26_3.item, itemRewriter.javaItem(resultItem));
-        containerSlot.send(BedrockProtocol.class);
+        this.setItem(50, resultItem);
+        this.sendOutputSlot(resultItem);
 
-        if (javaSlot != 1) {
+        if (javaSlot != 1 || resultItem.isEmpty()) {
             return result;
         }
+        if ((action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE)
+            || !this.user.get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
+            return false;
+        }
 
-        final InventoryTracker inventoryTracker = user.get(InventoryTracker.class);
-        final InventoryRequestTracker inventoryRequestTracker = user.get(InventoryRequestTracker.class);
+        final BedrockItem sourceItem = this.getItem(3);
+        if (sourceItem.isEmpty()) {
+            return false;
+        }
+
+        final InventoryTracker inventoryTracker = this.user.get(InventoryTracker.class);
+        final InventoryRequestTracker inventoryRequestTracker = this.user.get(InventoryRequestTracker.class);
+        final ItemRewriter itemRewriter = this.user.get(ItemRewriter.class);
+        final Container cursor = inventoryTracker.getHudContainer();
+        final Container playerInventory = inventoryTracker.getInventoryContainer();
+        final int maxStackSize = itemRewriter.maxStackSize(resultItem);
 
         final List<Container> prevContainers = new ArrayList<>();
         prevContainers.add(this.copy());
-        prevContainers.add(inventoryTracker.getInventoryContainer().copy());
-        final Container prevCursorContainer = inventoryTracker.getHudContainer().copy();
+        final Container prevPlayerInventory = playerInventory.copy();
+        if (action == ContainerInput.QUICK_MOVE) {
+            prevContainers.add(prevPlayerInventory);
+        }
+        final Container prevCursorContainer = cursor.copy();
 
         final int nextRequestId = inventoryRequestTracker.nextRequestId();
-        final BedrockItem sourceItem = this.getItem(3);
-
-        final int craftableAmount = 1;
-        final int toConsume = Math.min(sourceItem.amount(), craftableAmount);
-        // TODO: shift click = max to inventory
-
         final List<ItemStackRequestAction> actions = new ArrayList<>();
-        actions.add(new ItemStackRequestAction.CraftRecipeAction(craftingDataStorage.networkId(), craftableAmount));
-        actions.add(new ItemStackRequestAction.ConsumeAction(
-                toConsume,
-                new ItemStackRequestSlotInfo(
-                        this.getFullContainerName(3),
-                        (byte) 3,
-                        sourceItem.netIdOrZero()
-                )
-        ));
-        actions.add(new ItemStackRequestAction.TakeAction(
-                craftableAmount * resultItem.amount(), // Total amount to take
-                new ItemStackRequestSlotInfo(
-                        this.getFullContainerName(50),
-                        (byte) 50,
-                        nextRequestId // TODO
-                ),
-                new ItemStackRequestSlotInfo(
-                        new FullContainerName(ContainerEnumName.CursorContainer, null),
-                        (byte) 0,
-                        0 // The stackNetworkId is not known yet
-                )
-        ));
+        final int craftCount;
+        if (action == ContainerInput.PICKUP) {
+            final BedrockItem held = cursor.getItem(0);
+            if (!held.isEmpty() && (held.isDifferent(resultItem) || held.amount() + resultItem.amount() > maxStackSize)) {
+                return false;
+            }
+            craftCount = 1;
+            actions.add(new ItemStackRequestAction.CraftRecipeAction(craftingDataStorage.networkId(), 1));
+            actions.add(new ItemStackRequestAction.ConsumeAction(
+                    1,
+                    new ItemStackRequestSlotInfo(this.getFullContainerName(3), (byte) 3, sourceItem.netIdOrZero())
+            ));
+            actions.add(new ItemStackRequestAction.TakeAction(
+                    resultItem.amount(),
+                    new ItemStackRequestSlotInfo(this.getFullContainerName(50), (byte) 50, nextRequestId),
+                    new ItemStackRequestSlotInfo(cursor.getFullContainerName(0), (byte) 0, held.netIdOrZero())
+            ));
+            final BedrockItem combined = held.isEmpty() ? resultItem.copy() : held.copy();
+            combined.setAmount(held.amount() + resultItem.amount());
+            cursor.setItem(0, combined);
+        } else {
+            final int capacity = this.availableSpace(playerInventory, resultItem, maxStackSize);
+            craftCount = Math.min(sourceItem.amount(), Math.min(capacity / resultItem.amount(), Math.max(1, maxStackSize / resultItem.amount())));
+            if (craftCount <= 0) {
+                return false;
+            }
+            actions.add(new ItemStackRequestAction.CraftRecipeAction(craftingDataStorage.networkId(), craftCount));
+            actions.add(new ItemStackRequestAction.ConsumeAction(
+                    craftCount,
+                    new ItemStackRequestSlotInfo(this.getFullContainerName(3), (byte) 3, sourceItem.netIdOrZero())
+            ));
+            int remainingOutput = craftCount * resultItem.amount();
+            for (boolean mergePass : new boolean[] {true, false}) {
+                for (int slotIndex = 0; slotIndex < playerInventory.size() && remainingOutput > 0; slotIndex++) {
+                    final BedrockItem current = playerInventory.getItem(slotIndex);
+                    if (mergePass) {
+                        if (current.isEmpty() || current.isDifferent(resultItem) || current.amount() >= maxStackSize) {
+                            continue;
+                        }
+                    } else if (!current.isEmpty()) {
+                        continue;
+                    }
+                    final int move = Math.min(remainingOutput, maxStackSize - current.amount());
+                    if (move <= 0) {
+                        continue;
+                    }
+                    actions.add(new ItemStackRequestAction.TakeAction(
+                            move,
+                            new ItemStackRequestSlotInfo(this.getFullContainerName(50), (byte) 50, nextRequestId),
+                            new ItemStackRequestSlotInfo(playerInventory.getFullContainerName(slotIndex), (byte) slotIndex, current.netIdOrZero())
+                    ));
+                    final BedrockItem updated = current.isEmpty() ? resultItem.copy() : current.copy();
+                    updated.setAmount(current.amount() + move);
+                    playerInventory.setItem(slotIndex, updated);
+                    remainingOutput -= move;
+                }
+            }
+            if (remainingOutput > 0) {
+                playerInventory.setItems(prevPlayerInventory.getItems());
+                return false;
+            }
+        }
 
         final ItemStackRequestInfo request = new ItemStackRequestInfo(
                 nextRequestId,
@@ -177,18 +216,36 @@ public class StonecutterContainer extends Container {
                 TextProcessingEventOrigin.unknown
         );
 
-        inventoryTracker.getHudContainer().setItem(0, resultItem); // Update cursor to the crafted item
-        final BedrockItem newSrc = sourceItem.copy();
-        newSrc.setAmount(sourceItem.amount() - 1);
-        this.setItem(3, newSrc);
-
+        this.setItem(3, this.itemAfterRemovingAmount(sourceItem, craftCount));
         inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers));
         PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user, new ItemStackRequestInfo[] {request});
 
-        PacketFactory.sendJavaContainerSetContent(user, this);
-
         this.updateRecipeData(this.getItem(3));
+        inventoryTracker.resyncJavaInventory();
         return true;
+    }
+
+    private void sendOutputSlot(final BedrockItem resultItem) {
+        final ItemRewriter itemRewriter = this.user.get(ItemRewriter.class);
+        final PacketWrapper containerSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, this.user);
+        containerSlot.write(Types.VAR_INT, (int) this.containerId());
+        containerSlot.write(Types.VAR_INT, 0);
+        containerSlot.write(Types.SHORT, (short) 1);
+        containerSlot.write(VersionedTypes.V26_3.item, itemRewriter.javaItem(resultItem));
+        containerSlot.send(BedrockProtocol.class);
+    }
+
+    private int availableSpace(final Container inventory, final BedrockItem item, final int maxStackSize) {
+        int space = 0;
+        for (int slot = 0; slot < inventory.size(); slot++) {
+            final BedrockItem current = inventory.getItem(slot);
+            if (current.isEmpty()) {
+                space += maxStackSize;
+            } else if (!current.isDifferent(item) && current.amount() < maxStackSize) {
+                space += maxStackSize - current.amount();
+            }
+        }
+        return space;
     }
 
     @Override
@@ -210,7 +267,7 @@ public class StonecutterContainer extends Container {
         }
 
         this.selectedRecipe = button;
-        final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
+        final ItemRewriter itemRewriter = this.user.get(ItemRewriter.class);
 
         final CraftingDataStorage craftingDataStorage = this.currentRecipes.get(button);
         BedrockItem resultItem = BedrockItem.empty();
@@ -222,7 +279,7 @@ public class StonecutterContainer extends Container {
             }
         }
 
-        final PacketWrapper containerSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, user);
+        final PacketWrapper containerSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, this.user);
         containerSlot.write(Types.VAR_INT, (int) this.containerId());
         containerSlot.write(Types.VAR_INT, 0); // Revision
         containerSlot.write(Types.SHORT, (short) 1); // Output slot
@@ -234,7 +291,7 @@ public class StonecutterContainer extends Container {
 
     // TODO: Refactor to CraftingDataTracker
     private void updateRecipeData(final BedrockItem item) {
-        final CraftingDataTracker craftingDataTracker = user.get(CraftingDataTracker.class);
+        final CraftingDataTracker craftingDataTracker = this.user.get(CraftingDataTracker.class);
         this.currentRecipes.clear();
 
         for (CraftingDataStorage craftingData : craftingDataTracker.getCraftingDataList()) {

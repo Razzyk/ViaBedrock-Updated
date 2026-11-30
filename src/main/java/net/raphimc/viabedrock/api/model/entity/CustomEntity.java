@@ -18,6 +18,7 @@
 package net.raphimc.viabedrock.api.model.entity;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.minecraft.Quaternion;
 import com.viaversion.viaversion.api.minecraft.Vector3d;
 import com.viaversion.viaversion.api.minecraft.Vector3f;
 import com.viaversion.viaversion.api.minecraft.data.StructuredDataContainer;
@@ -31,9 +32,11 @@ import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.modinterface.ViaBedrockUtilityInterface;
+import net.raphimc.viabedrock.api.resourcepack.definition.AnimationDefinitions;
 import net.raphimc.viabedrock.api.resourcepack.definition.EntityDefinitions;
 import net.raphimc.viabedrock.api.util.MathUtil;
 import net.raphimc.viabedrock.api.util.MoLangEngine;
+import net.raphimc.viabedrock.api.util.TextUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
@@ -72,7 +75,14 @@ public class CustomEntity extends Entity {
     private final Scope entityScope = BASE_SCOPE.copy();
     private final List<EvaluatedModel> models = new ArrayList<>();
     private final List<ItemDisplayEntity> partEntities = new ArrayList<>();
+    private Entity nameTag;
+    private String renderedName = "";
     private boolean spawned;
+    private Position3f lastPosition;
+    private float groundSpeed;
+    private AnimationDefinitions.AnimationDefinition activeAnimation;
+    private int animationStartAge;
+    private AnimationDefinitions.PoseTransform lastAppliedTransform = AnimationDefinitions.PoseTransform.IDENTITY;
 
     public CustomEntity(final UserConnection user, final long uniqueId, final long runtimeId, final String type, final int javaId, final EntityDefinitions.EntityDefinition entityDefinition) {
         super(user, uniqueId, runtimeId, type, javaId, UUID.randomUUID(), EntityTypes26_3.INTERACTION);
@@ -113,6 +123,103 @@ public class CustomEntity extends Entity {
     }
 
     @Override
+    public void tick() {
+        super.tick();
+        if (this.position != null && this.lastPosition != null) {
+            final float dx = this.position.x() - this.lastPosition.x();
+            final float dz = this.position.z() - this.lastPosition.z();
+            this.groundSpeed = (float) Math.sqrt(dx * dx + dz * dz) * 20F;
+        } else {
+            this.groundSpeed = 0F;
+        }
+        this.lastPosition = this.position;
+
+        if (!this.spawned) {
+            return;
+        }
+        if (this.activeAnimation == null) {
+            this.tryStartDefaultAnimation();
+        }
+        if (this.activeAnimation != null && !this.partEntities.isEmpty()) {
+            final float elapsedSeconds = (this.age - this.animationStartAge) / 20F;
+            if (this.activeAnimation.isFinished(elapsedSeconds)) {
+                this.activeAnimation = null;
+                this.applyAnimationPose(AnimationDefinitions.PoseTransform.IDENTITY);
+            } else {
+                this.applyAnimationPose(this.activeAnimation.sampleRootPose(elapsedSeconds));
+            }
+        }
+    }
+
+    public void triggerAnimation(final String animation, final String nextState, final String stopCondition,
+                                 final String controller, final float blendOutTime) {
+        final ChannelStorage channelStorage = this.user.get(ChannelStorage.class);
+        if (channelStorage != null && channelStorage.hasChannel(ViaBedrockUtilityInterface.CONFIRM_CHANNEL)) {
+            ViaBedrockUtilityInterface.animateCustomEntity(this.user, this.javaUuid(), animation, nextState, stopCondition, controller, blendOutTime);
+        }
+
+        final ResourcePackStorage packs = this.user.get(ResourcePackStorage.class);
+        if (packs == null) {
+            return;
+        }
+        String resolvedName = animation;
+        if (resolvedName != null && this.entityDefinition.entityData().getAnimations().containsKey(resolvedName)) {
+            resolvedName = this.entityDefinition.entityData().getAnimations().get(resolvedName);
+        }
+        final AnimationDefinitions.AnimationDefinition definition = resolvedName != null ? packs.getAnimations().get(resolvedName) : null;
+        if (definition != null) {
+            this.activeAnimation = definition;
+            this.animationStartAge = this.age;
+            if (this.spawned && !this.partEntities.isEmpty()) {
+                this.applyAnimationPose(definition.sampleRootPose(0F));
+            }
+        }
+    }
+
+    private void tryStartDefaultAnimation() {
+        final ResourcePackStorage packs = this.user.get(ResourcePackStorage.class);
+        if (packs == null || this.entityDefinition.entityData().getAnimations().isEmpty()) {
+            return;
+        }
+        for (String animId : this.entityDefinition.entityData().getAnimations().values()) {
+            final AnimationDefinitions.AnimationDefinition definition = packs.getAnimations().get(animId);
+            if (definition != null && definition.loop()) {
+                this.activeAnimation = definition;
+                this.animationStartAge = this.age;
+                return;
+            }
+        }
+    }
+
+    private void applyAnimationPose(final AnimationDefinitions.PoseTransform pose) {
+        if (pose.equals(this.lastAppliedTransform)) {
+            return;
+        }
+        this.lastAppliedTransform = pose;
+        final Quaternion rotation = eulerDegreesToQuaternion(pose.rx(), pose.ry(), pose.rz());
+        for (ItemDisplayEntity partEntity : this.partEntities) {
+            partEntity.updateTransform(pose, rotation);
+        }
+    }
+
+    private static Quaternion eulerDegreesToQuaternion(final float pitchDeg, final float yawDeg, final float rollDeg) {
+        final double x = Math.toRadians(pitchDeg) * 0.5D;
+        final double y = Math.toRadians(-yawDeg) * 0.5D;
+        final double z = Math.toRadians(rollDeg) * 0.5D;
+        final double cx = Math.cos(x);
+        final double sx = Math.sin(x);
+        final double cy = Math.cos(y);
+        final double sy = Math.sin(y);
+        final double cz = Math.cos(z);
+        final double sz = Math.sin(z);
+        final float qx = (float) (sx * cy * cz - cx * sy * sz);
+        final float qy = (float) (cx * sy * cz + sx * cy * sz);
+        final float qz = (float) (cx * cy * sz - sx * sy * cz);
+        final float qw = (float) (cx * cy * cz + sx * sy * sz);
+        return new Quaternion(qx, qy, qz, qw);
+    }
+
+    @Override
     public void setPosition(final Position3f position) {
         super.setPosition(position);
 
@@ -121,6 +228,9 @@ public class CustomEntity extends Entity {
             this.spawn();
         } else {
             this.partEntities.forEach(ItemDisplayEntity::updatePositionAndRotation);
+        }
+        if (this.nameTag != null) {
+            this.moveNameTag();
         }
     }
 
@@ -137,6 +247,79 @@ public class CustomEntity extends Entity {
     public void remove() {
         super.remove();
         this.despawn();
+        this.removeNameTag();
+    }
+
+    @Override
+    protected void updateNameTag(final List<EntityData> javaEntityData) {
+        final String label = this.displayName();
+        this.setName(label);
+        if (label.isBlank() || !this.alwaysShowName()) {
+            this.removeNameTag();
+            return;
+        }
+        if (this.position == null) {
+            return;
+        }
+        if (this.nameTag == null) {
+            final EntityTracker tracker = this.user.get(EntityTracker.class);
+            this.nameTag = new Entity(this.user, 0L, 0L, null, tracker.getNextJavaEntityId(), UUID.randomUUID(), EntityTypes26_3.TEXT_DISPLAY);
+            final PacketWrapper spawn = PacketWrapper.create(ClientboundPackets26_3.ADD_ENTITY, this.user);
+            final Position3f anchor = this.nameTagPosition();
+            spawn.write(Types.VAR_INT, this.nameTag.javaId());
+            spawn.write(Types.UUID, this.nameTag.javaUuid());
+            spawn.write(Types.VAR_INT, this.nameTag.javaType().getId());
+            spawn.write(Types.DOUBLE, (double) anchor.x());
+            spawn.write(Types.DOUBLE, (double) anchor.y());
+            spawn.write(Types.DOUBLE, (double) anchor.z());
+            spawn.write(Types.LOW_PRECISION_VECTOR, Vector3d.ZERO);
+            spawn.write(Types.BYTE, (byte) 0);
+            spawn.write(Types.BYTE, (byte) 0);
+            spawn.write(Types.BYTE, (byte) 0);
+            spawn.write(Types.VAR_INT, 0);
+            spawn.send(BedrockProtocol.class);
+        }
+        if (!this.renderedName.equals(label)) {
+            this.renderedName = label;
+            this.nameTag.sendEntityData(List.of(
+                new EntityData(this.nameTag.getJavaEntityDataIndex(EntityDataFields.BILLBOARD_RENDER_CONSTRAINTS), VersionedTypes.V26_3.entityDataTypes.byteType, (byte) 3),
+                new EntityData(this.nameTag.getJavaEntityDataIndex(EntityDataFields.TEXT), VersionedTypes.V26_3.entityDataTypes.componentType, TextUtil.stringToNbt(label))
+            ));
+        }
+        this.moveNameTag();
+    }
+
+    private Position3f nameTagPosition() {
+        final EntityData heightData = this.entityData.get(ActorDataIds.RESERVED_054);
+        final float height = heightData != null && heightData.getValue() instanceof Number value && value.floatValue() > 0F
+            ? Math.min(value.floatValue(), 64F) : 1.8F;
+        return this.javaPosition().add(0F, height + 0.3F, 0F);
+    }
+
+    private void moveNameTag() {
+        final Position3f anchor = this.nameTagPosition();
+        final PacketWrapper sync = PacketWrapper.create(ClientboundPackets26_3.ENTITY_POSITION_SYNC, this.user);
+        sync.write(Types.VAR_INT, this.nameTag.javaId());
+        sync.write(Types.VAR_INT, 1); // Stepped
+        sync.write(Types.VAR_INT, 1); // One step
+        sync.write(Types.DOUBLE, (double) anchor.x());
+        sync.write(Types.DOUBLE, (double) anchor.y());
+        sync.write(Types.DOUBLE, (double) anchor.z());
+        sync.write(Types.VAR_INT, 3); // Interpolation ticks
+        sync.write(Types.FLOAT, 0F);
+        sync.write(Types.FLOAT, 0F);
+        sync.write(Types.BOOLEAN, true);
+        sync.send(BedrockProtocol.class);
+    }
+
+    private void removeNameTag() {
+        if (this.nameTag != null) {
+            final PacketWrapper remove = PacketWrapper.create(ClientboundPackets26_3.REMOVE_ENTITIES, this.user);
+            remove.write(Types.VAR_INT_ARRAY_PRIMITIVE, new int[]{this.nameTag.javaId()});
+            remove.send(BedrockProtocol.class);
+            this.nameTag = null;
+            this.renderedName = "";
+        }
     }
 
     @Override
@@ -169,7 +352,8 @@ public class CustomEntity extends Entity {
                 continue;
             }
 
-            final ItemDisplayEntity partEntity = new ItemDisplayEntity(entityTracker.getNextJavaEntityId());
+            final float scale = (float) resourcePackStorage.getConverterData().get("ce_" + converterKey + "_scale");
+            final ItemDisplayEntity partEntity = new ItemDisplayEntity(entityTracker.getNextJavaEntityId(), scale);
             this.partEntities.add(partEntity);
             final List<EntityData> javaEntityData = new ArrayList<>();
 
@@ -179,7 +363,6 @@ public class CustomEntity extends Entity {
             final StructuredItem item = new StructuredItem(BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:paper"), 1, data);
             javaEntityData.add(new EntityData(partEntity.getJavaEntityDataIndex(EntityDataFields.ITEM_STACK), VersionedTypes.V26_3.entityDataTypes.itemType, item));
 
-            final float scale = (float) resourcePackStorage.getConverterData().get("ce_" + converterKey + "_scale");
             javaEntityData.add(new EntityData(partEntity.getJavaEntityDataIndex(EntityDataFields.SCALE), VersionedTypes.V26_3.entityDataTypes.vector3FType, new Vector3f(scale, scale, scale)));
             javaEntityData.add(new EntityData(partEntity.getJavaEntityDataIndex(EntityDataFields.TRANSLATION), VersionedTypes.V26_3.entityDataTypes.vector3FType, new Vector3f(0F, scale * 0.5F, 0F)));
 
@@ -206,6 +389,9 @@ public class CustomEntity extends Entity {
 
     private void despawn() {
         this.spawned = false;
+        if (this.partEntities.isEmpty()) {
+            return;
+        }
         final int[] entityIds = new int[this.partEntities.size()];
         for (int i = 0; i < this.partEntities.size(); i++) {
             entityIds[i] = this.partEntities.get(i).javaId();
@@ -225,6 +411,14 @@ public class CustomEntity extends Entity {
         if (this.entityData.containsKey(ActorDataIds.MARK_VARIANT)) {
             queryBinding.set("mark_variant", Value.of(this.entityData.get(ActorDataIds.MARK_VARIANT).<Integer>value()));
         }
+        if (this.entityData.containsKey(ActorDataIds.SKIN_ID)) {
+            queryBinding.set("skin_id", Value.of(this.entityData.get(ActorDataIds.SKIN_ID).<Integer>value()));
+        }
+        queryBinding.set("life_time", Value.of(this.age / 20D));
+        queryBinding.set("anim_time", Value.of((this.age - this.animationStartAge) / 20D));
+        queryBinding.set("ground_speed", Value.of((double) this.groundSpeed));
+        queryBinding.set("is_moving", Value.of(this.groundSpeed > 0.05F));
+        queryBinding.set("is_on_ground", Value.of(this.onGround));
 
         final Set<ActorFlags> entityFlags = this.entityFlags();
         for (Map.Entry<ActorFlags, String> entry : BedrockProtocol.MAPPINGS.getBedrockEntityFlagMoLangQueries().entrySet()) {
@@ -239,6 +433,13 @@ public class CustomEntity extends Entity {
         queryBinding.block();
         executionScope.set("query", queryBinding);
         executionScope.set("q", queryBinding);
+
+        for (String preAnim : this.entityDefinition.entityData().getScripts().pre_animation()) {
+            try {
+                MoLangEngine.eval(executionScope, preAnim);
+            } catch (final Throwable ignored) {
+            }
+        }
 
         final List<EvaluatedModel> newModels = new ArrayList<>();
         final ResourcePackStorage resourcePackStorage = user.get(ResourcePackStorage.class);
@@ -276,18 +477,20 @@ public class CustomEntity extends Entity {
                 }
             } catch (final Throwable e) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to evaluate render controller", e);
-                this.models.clear();
-                return true;
+                return replaceModels(this.models, List.of());
             }
         }
 
-        if (!newModels.isEmpty() && !this.models.equals(newModels)) {
-            this.models.clear();
-            this.models.addAll(newModels);
-            return true;
-        } else {
+        return replaceModels(this.models, newModels);
+    }
+
+    static boolean replaceModels(final List<EvaluatedModel> current, final List<EvaluatedModel> next) {
+        if (current.equals(next)) {
             return false;
         }
+        current.clear();
+        current.addAll(next);
+        return true;
     }
 
     private MutableObjectBinding getArrayBinding(final Scope executionScope, final List<BedrockRenderController.Array> arrays) throws IOException {
@@ -310,8 +513,28 @@ public class CustomEntity extends Entity {
 
     private class ItemDisplayEntity extends Entity {
 
-        ItemDisplayEntity(final int javaId) {
+        private final float baseScale;
+
+        ItemDisplayEntity(final int javaId, final float baseScale) {
             super(CustomEntity.this.user, 0L, 0L, null, javaId, UUID.randomUUID(), EntityTypes26_3.ITEM_DISPLAY);
+            this.baseScale = baseScale;
+        }
+
+        public void updateTransform(final AnimationDefinitions.PoseTransform pose, final Quaternion rotation) {
+            final List<EntityData> data = new ArrayList<>(5);
+            data.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS),
+                VersionedTypes.V26_3.entityDataTypes.varIntType, 0));
+            data.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.TRANSFORMATION_INTERPOLATION_DURATION),
+                VersionedTypes.V26_3.entityDataTypes.varIntType, 2));
+            data.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.TRANSLATION),
+                VersionedTypes.V26_3.entityDataTypes.vector3FType,
+                new Vector3f(pose.tx(), this.baseScale * 0.5F + pose.ty(), pose.tz())));
+            data.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.LEFT_ROTATION),
+                VersionedTypes.V26_3.entityDataTypes.quaternionType, rotation));
+            data.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.SCALE),
+                VersionedTypes.V26_3.entityDataTypes.vector3FType,
+                new Vector3f(this.baseScale * pose.sx(), this.baseScale * pose.sy(), this.baseScale * pose.sz())));
+            this.sendEntityData(data);
         }
 
         public void updatePositionAndRotation() {

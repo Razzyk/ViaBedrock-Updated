@@ -23,13 +23,14 @@ import com.viaversion.viaversion.api.type.Types;
 
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
 public class ShapedRecipe extends Recipe {
 
-    private final ItemDescriptor[][] pattern; // TODO: Better representation?
+    private final ItemDescriptor[][] pattern;
     private final List<BedrockItem> results;
     private final boolean mirrored;
 
@@ -53,18 +54,36 @@ public class ShapedRecipe extends Recipe {
     }
 
     @Override
+    public boolean isRecipeBookDisplayable() {
+        return "crafting_table".equals(this.getRecipeTag()) && this.pattern.length > 0 && this.pattern[0].length > 0 && !this.results.isEmpty();
+    }
+
+    @Override
+    public List<ItemDescriptor> getRecipeIngredients() {
+        final List<ItemDescriptor> required = new ArrayList<>();
+        for (ItemDescriptor[] row : this.pattern) {
+            for (ItemDescriptor descriptor : row) {
+                if (descriptor.getType() != ItemDescriptorType.INVALID) {
+                    required.add(descriptor);
+                }
+            }
+        }
+        return required;
+    }
+
+    @Override
     public void writeJavaRecipeData(final PacketWrapper packet, final UserConnection user) {
-        packet.write(Types.VAR_INT, 1); // Shaped recipe type
-        packet.write(Types.VAR_INT, this.pattern[0].length); // Width
-        packet.write(Types.VAR_INT, this.pattern.length); // Height
-        packet.write(Types.VAR_INT, this.pattern[0].length * this.pattern.length); // Number of ingredients
+        packet.write(Types.VAR_INT, 1); // crafting_shaped
+        packet.write(Types.VAR_INT, this.pattern[0].length); // width
+        packet.write(Types.VAR_INT, this.pattern.length); // height
+        packet.write(Types.VAR_INT, this.pattern[0].length * this.pattern.length); // ingredients count
         for (ItemDescriptor[] row : this.pattern) {
             for (ItemDescriptor descriptor : row) {
                 descriptor.writeJavaIngredientData(packet, user);
             }
         }
-        new ItemDescriptor.DefaultDescriptor(this.results.get(0).identifier(), this.results.get(0).auxValue()).writeJavaIngredientData(packet, user);
-        new ItemDescriptor.InvalidDescriptor().writeJavaIngredientData(packet, user); //TODO: Crafting Station
+        ItemDescriptor.writeJavaItemSlotDisplay(packet, user, this.results.get(0));
+        ItemDescriptor.writeJavaNamedItemSlotDisplay(packet, "minecraft:crafting_table");
     }
 
     @Override

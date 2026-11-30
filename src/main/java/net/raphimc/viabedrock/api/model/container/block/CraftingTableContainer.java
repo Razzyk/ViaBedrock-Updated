@@ -71,10 +71,11 @@ public class CraftingTableContainer extends Container {
     @Override
     public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
         if (javaSlot == 0) {
-            return CraftingGrid.take(this.user, this, 9, revision, action);
+            return CraftingGrid.take(this.user, this, 9, revision, button, action);
         }
         final boolean handled = super.handleClick(revision, javaSlot, button, action);
-        if (handled) {
+        final boolean isDragStep = action == ContainerInput.QUICK_CRAFT && (button & 3) != 2;
+        if (handled && !isDragStep) {
             CraftingGrid.refreshPreview(this.user, this);
             this.user.get(InventoryTracker.class).resyncJavaInventory();
         }

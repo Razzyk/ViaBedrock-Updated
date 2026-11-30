@@ -71,10 +71,37 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
         ClientboundBedrockPackets.RESOURCE_PACK_DATA_INFO,
         ClientboundBedrockPackets.RESOURCE_PACK_CHUNK_DATA,
         ClientboundBedrockPackets.RESOURCE_PACK_STACK,
+        ClientboundBedrockPackets.TRIM_DATA,
         ClientboundBedrockPackets.BIOME_DEFINITION_LIST,
         ClientboundBedrockPackets.DIMENSION_DATA,
         ClientboundBedrockPackets.AVAILABLE_COMMANDS,
+        ClientboundBedrockPackets.AVAILABLE_ENTITY_IDENTIFIERS,
+        ClientboundBedrockPackets.PLAYER_LIST,
+        ClientboundBedrockPackets.CAMERA_PRESETS,
+        ClientboundBedrockPackets.CAMERA_SPLINE,
+        ClientboundBedrockPackets.CAMERA_AIM_ASSIST_PRESETS,
+        ClientboundBedrockPackets.CAMERA_AIM_ASSIST_ACTOR_PRIORITY,
+        ClientboundBedrockPackets.JIGSAW_STRUCTURE_DATA,
+        ClientboundBedrockPackets.VOXEL_SHAPES,
+        ClientboundBedrockPackets.SYNC_WORLD_CLOCKS,
+        ClientboundBedrockPackets.LEVEL_EVENT_GENERIC,
+        ClientboundBedrockPackets.CONTROL_SCHEME_SET,
+        ClientboundBedrockPackets.PRIMITIVE_SHAPES,
+        ClientboundBedrockPackets.DATA_STORE,
+        ClientboundBedrockPackets.GRAPHICS_OVERRIDE_PARAMETER,
+        ClientboundBedrockPackets.TEXTURE_SHIFT,
+        ClientboundBedrockPackets.LOCATOR_BAR,
+        ClientboundBedrockPackets.ATTRIBUTE_LAYER_SYNC,
+        ClientboundBedrockPackets.SERVER_STORE_INFO,
+        ClientboundBedrockPackets.SERVER_PRESENCE_INFO,
+        ClientboundBedrockPackets.UPDATE_SOUND_DATA,
+        ClientboundBedrockPackets.PLAY_AUDIO_CONTENT,
         ClientboundBedrockPackets.START_GAME
+    );
+
+    private static final EnumSet<ClientboundBedrockPackets> CONFIGURATION_STATE_IGNORE = EnumSet.of(
+        ClientboundBedrockPackets.INVENTORY_TRANSACTION,
+        ClientboundBedrockPackets.INVENTORY_SLOT
     );
 
     static {
@@ -97,6 +124,7 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
         ClientPlayerPackets.register(this);
         OtherPlayerPackets.register(this);
         WorldPackets.register(this);
+        MapPackets.register(this);
         EntityPackets.register(this);
         HudPackets.register(this);
         InventoryPackets.register(this);
@@ -105,6 +133,8 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
 
         InteractionPackets.register(this);
         InventoryRequestPackets.register(this);
+        PositionTrackingPackets.register(this);
+        TrimDataPackets.register(this);
 
         // Fallback for unhandled packets (Temporary)
         for (ClientboundBedrockPackets packet : this.unmappedClientboundPacketType.getEnumConstants()) {
@@ -142,6 +172,7 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
     @Override
     public void init(final UserConnection user) {
         user.put(new ClientSettingsStorage("en_us", 12, 0, true, (short) 127, 1, false, true, 0));
+        user.put(new ChunkRadiusNegotiation(user));
         user.put(new GameSessionStorage(user));
         user.put(new ResourcePackDownloadTracker());
         user.put(new BlobCache(user));
@@ -151,6 +182,7 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
         user.put(new PlayerListStorage());
         user.put(new ScoreboardTracker());
         user.put(new InventoryTracker(user));
+        user.put(new PositionTrackingStorage(user));
         user.put(new InventoryRequestTracker(user));
         user.put(new CraftingDataTracker(user));
         user.put(new BreakingTracker(user));
@@ -182,6 +214,9 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
                 playStatus.send(BedrockProtocol.class, false);
                 wrapper.user().getProtocolInfo().setServerState(State.CONFIGURATION);
                 serverState = State.CONFIGURATION;
+            }
+            if (serverState == State.CONFIGURATION && CONFIGURATION_STATE_IGNORE.contains(packet)) { // BDS 1.26.60+ sends inventory sync packets before START_GAME and resends full inventory afterward
+                throw CancelException.generate();
             }
             if (serverState != State.PLAY && !BEFORE_PLAY_STATE_WHITELIST.contains(packet)) { // Bedrock client ignores most packets before receiving the START_GAME packet
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received packet " + packet + " outside PLAY state. Ignoring it.");

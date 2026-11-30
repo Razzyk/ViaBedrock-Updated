@@ -25,6 +25,7 @@ import net.raphimc.viabedrock.api.resourcepack.content.InMemoryContent;
 import net.raphimc.viabedrock.protocol.rewriter.ResourcePackRewriter;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 
+import java.awt.image.BufferedImage;
 import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -55,15 +56,25 @@ public class GlyphSheetResourceRewriter implements ResourcePackRewriter.Rewriter
                     continue;
                 }
 
-                javaContent.copyFrom(bedrockContent, bedrockPath, "assets/viabedrock/textures/" + javaPath);
                 final Content.LazyImage image = bedrockContent.getImage(bedrockPath);
-                final int glyphHeight = image.getImage().getHeight() / GLYPHS_PER_COLUMN;
+                if (image == null) {
+                    continue;
+                }
+                final BufferedImage buffered = image.getImage();
+                if (buffered == null || buffered.getWidth() < GLYPHS_PER_ROW || buffered.getHeight() < GLYPHS_PER_COLUMN) {
+                    continue;
+                }
+                final int glyphHeight = buffered.getHeight() / GLYPHS_PER_COLUMN;
+                if (glyphHeight <= 0 || !javaContent.tryPutPngImage("assets/viabedrock/textures/" + javaPath, image)) {
+                    continue;
+                }
+                final int ascent = glyphHeight > 1 ? Math.min(glyphHeight - 1, glyphHeight / 2 + 5) : 0;
 
                 final JsonObject glyphPage = new JsonObject();
                 providers.add(glyphPage);
                 glyphPage.addProperty("type", "bitmap");
                 glyphPage.addProperty("file", "viabedrock:" + javaPath);
-                glyphPage.addProperty("ascent", glyphHeight / 2 + 5);
+                glyphPage.addProperty("ascent", ascent);
                 glyphPage.addProperty("height", glyphHeight);
                 final JsonArray chars = new JsonArray();
                 glyphPage.add("chars", chars);

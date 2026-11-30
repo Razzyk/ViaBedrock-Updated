@@ -18,12 +18,16 @@
 package net.raphimc.viabedrock.api.resourcepack.definition;
 
 import net.lenni0451.mcstructs_bedrock.text.utils.BedrockTranslator;
+import net.lenni0451.mcstructs_bedrock.text.serializer.BedrockComponentSerializer;
+import net.lenni0451.mcstructs_bedrock.text.components.TranslationBedrockComponent;
+import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.logging.Level;
 
 // https://wiki.bedrock.dev/concepts/text-and-translations.html
 public class TextDefinitions {
@@ -34,13 +38,35 @@ public class TextDefinitions {
         this.translations = new HashMap<>();
         for (ResourcePack pack : resourcePackStorage.getPackStackBottomToTop()) {
             if (pack.content().contains("texts/en_US.lang")) {
-                this.translations.putAll(pack.content().getLang("texts/en_US.lang"));
+                try {
+                    this.translations.putAll(pack.content().getLang("texts/en_US.lang"));
+                } catch (final Throwable e) {
+                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse texts/en_US.lang in pack " + pack.key(), e);
+                }
             }
         }
     }
 
     public String translate(final String text, final Object... args) {
         return BedrockTranslator.translate(text, this.lookup(), args);
+    }
+
+    public String translateDisplayText(final String text) {
+        final String trimmed = text.stripLeading();
+        if (trimmed.startsWith("{") && trimmed.contains("\"rawtext\"")) {
+            try {
+                final var root = BedrockComponentSerializer.deserializeReader(trimmed);
+                root.forEach(component -> {
+                    if (component instanceof TranslationBedrockComponent translation) {
+                        translation.setTranslator(this.lookup());
+                    }
+                });
+                return root.asString();
+            } catch (final RuntimeException ignored) {
+                // A literal or malformed label can still be displayed as text.
+            }
+        }
+        return this.translate(text);
     }
 
     public String get(final String key) {

@@ -30,7 +30,11 @@ import net.raphimc.viabedrock.protocol.model.FullContainerName;
 public class HopperContainer extends Container {
 
     public HopperContainer(final UserConnection user, final byte containerId, final TextComponent title, final BlockPosition position) {
-        super(user, containerId, ContainerType.HOPPER, title, position, 5, CustomBlockTags.HOPPER);
+        this(user, containerId, ContainerType.HOPPER, title, position);
+    }
+
+    public HopperContainer(final UserConnection user, final byte containerId, final ContainerType type, final TextComponent title, final BlockPosition position) {
+        super(user, containerId, type, title, position, 5, CustomBlockTags.HOPPER);
     }
 
     @Override

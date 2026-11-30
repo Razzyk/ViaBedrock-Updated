@@ -23,7 +23,10 @@ import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.Holder;
 import com.viaversion.viaversion.api.minecraft.Particle;
+import com.viaversion.viaversion.api.minecraft.SoundEvent;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.api.protocol.packet.State;
+import com.viaversion.viaversion.api.protocol.remapper.PacketHandler;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
@@ -31,6 +34,7 @@ import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.entity.Entity;
+import net.raphimc.viabedrock.api.resourcepack.definition.FogDefinitions;
 import net.raphimc.viabedrock.api.resourcepack.definition.SoundDefinitions;
 import net.raphimc.viabedrock.api.resourcepack.definition.TextDefinitions;
 import net.raphimc.viabedrock.api.util.MathUtil;
@@ -52,7 +56,9 @@ import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
 import net.raphimc.viabedrock.protocol.data.enums.java.PositionSourceType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.SoundSource;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
+import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
+import net.raphimc.viabedrock.protocol.model.Position2f;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
@@ -60,9 +66,13 @@ import net.raphimc.viabedrock.protocol.storage.BreakingTracker;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
@@ -74,6 +84,21 @@ public final class WorldEffectPackets {
     private static final boolean LEVEL_SOUND_DEBUG_LOG = false;
 
     public static void register(final BedrockProtocol protocol) {
+        protocol.registerClientbound(ClientboundBedrockPackets.PLAYER_FOG, null, wrapper -> {
+            wrapper.cancel();
+            final String[] identifiers = wrapper.read(BedrockTypes.STRING_ARRAY);
+            final ResourcePackStorage packs = wrapper.user().get(ResourcePackStorage.class);
+            final Map<String, FogDefinitions.FogDistance> fog = new HashMap<>();
+            if (packs != null) {
+                for (String identifier : identifiers) {
+                    final FogDefinitions.FogDefinition definition = packs.getFogs().get(Key.namespaced(identifier));
+                    if (definition != null) {
+                        fog.putAll(definition.distances());
+                    }
+                }
+            }
+            wrapper.user().get(ClientVisualsStorage.class).setFog(fog);
+        });
         protocol.registerClientbound(ClientboundBedrockPackets.SET_HUD, null, wrapper -> {
             wrapper.cancel();
             final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
@@ -100,6 +125,152 @@ public final class WorldEffectPackets {
                 visuals.stopCameraShake();
             } else if (action == CameraShakeAction.Add && type != null) {
                 visuals.addCameraShake(intensity, duration, type == CameraShakeType.Rotational);
+            }
+        });
+        final PacketHandler cameraPresetsHandler = wrapper -> {
+            wrapper.cancel();
+            final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+            final List<ClientVisualsStorage.CameraPreset> presets = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                final String name = wrapper.read(BedrockTypes.STRING);
+                final String parent = wrapper.read(BedrockTypes.STRING);
+                final Float posX = readOptionalFloat(wrapper);
+                final Float posY = readOptionalFloat(wrapper);
+                final Float posZ = readOptionalFloat(wrapper);
+                final Float rotX = readOptionalFloat(wrapper);
+                final Float rotY = readOptionalFloat(wrapper);
+                readOptionalFloat(wrapper); // rotationSpeed
+                readOptionalBoolean(wrapper); // snapToTarget
+                readOptionalPosition2f(wrapper); // horizontalRotationLimit
+                readOptionalPosition2f(wrapper); // verticalRotationLimit
+                readOptionalBoolean(wrapper); // continueTargeting
+                readOptionalFloat(wrapper); // trackingRadius
+                final Position2f viewOffset = readOptionalPosition2f(wrapper);
+                final Position3f entityOffset = readOptionalPosition3f(wrapper);
+                final Float radius = readOptionalFloat(wrapper);
+                final Float minYawLimit = readOptionalFloat(wrapper);
+                final Float maxYawLimit = readOptionalFloat(wrapper);
+                readOptionalUnsignedByte(wrapper); // audioListener
+                readOptionalBoolean(wrapper); // playerEffects
+                if (wrapper.read(Types.BOOLEAN)) { // aimAssist
+                    readOptionalString(wrapper); // preset
+                    readOptionalUnsignedByte(wrapper); // targetMode
+                    readOptionalPosition2f(wrapper); // angle
+                    readOptionalFloat(wrapper); // distance
+                }
+                readOptionalUnsignedByte(wrapper); // controlScheme
+                wrapper.read(Types.BOOLEAN); // applyInheritedStartingRotation
+                readOptionalPosition2f(wrapper); // startingRotation
+                presets.add(new ClientVisualsStorage.CameraPreset(name, parent, posX, posY, posZ, rotX, rotY,
+                    viewOffset, entityOffset, radius, minYawLimit, maxYawLimit));
+            }
+            wrapper.user().get(ClientVisualsStorage.class).setCameraPresets(presets);
+        };
+        protocol.registerClientboundTransition(ClientboundBedrockPackets.CAMERA_PRESETS,
+            State.CONFIGURATION, cameraPresetsHandler,
+            State.PLAY, cameraPresetsHandler
+        );
+        protocol.registerClientbound(ClientboundBedrockPackets.CAMERA_INSTRUCTION, null, wrapper -> {
+            wrapper.cancel();
+            final ClientVisualsStorage visuals = wrapper.user().get(ClientVisualsStorage.class);
+            if (wrapper.read(Types.BOOLEAN)) { // Set
+                final int presetIndex = wrapper.read(BedrockTypes.INT_LE);
+                int easeType = 0;
+                float easeDuration = 0F;
+                if (wrapper.read(Types.BOOLEAN)) { // Ease
+                    easeType = wrapper.read(Types.UNSIGNED_BYTE);
+                    easeDuration = wrapper.read(BedrockTypes.FLOAT_LE);
+                }
+                final Position3f position = readOptionalPosition3f(wrapper);
+                final Position2f rotation = readOptionalPosition2f(wrapper);
+                final Position3f facing = readOptionalPosition3f(wrapper);
+                final Position2f viewOffset = readOptionalPosition2f(wrapper);
+                final Position3f entityOffset = readOptionalPosition3f(wrapper);
+                readOptionalBoolean(wrapper); // default
+                wrapper.read(Types.BOOLEAN); // ignoreStartingValuesComponent
+                visuals.applyCameraSet(presetIndex, position, rotation, facing, viewOffset, entityOffset, easeType, easeDuration);
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // Clear
+                if (wrapper.read(Types.BOOLEAN)) {
+                    visuals.clearCamera();
+                    sendJavaCameraEntity(wrapper.user(), wrapper.user().get(EntityTracker.class).getClientPlayer().javaId());
+                }
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // Fade
+                float fadeIn = 0F;
+                float hold = 0F;
+                float fadeOut = 0F;
+                if (wrapper.read(Types.BOOLEAN)) { // TimeData
+                    fadeIn = wrapper.read(BedrockTypes.FLOAT_LE);
+                    hold = wrapper.read(BedrockTypes.FLOAT_LE);
+                    fadeOut = wrapper.read(BedrockTypes.FLOAT_LE);
+                }
+                float red = 0F;
+                float green = 0F;
+                float blue = 0F;
+                if (wrapper.read(Types.BOOLEAN)) { // Colour RGB
+                    red = wrapper.read(BedrockTypes.FLOAT_LE);
+                    green = wrapper.read(BedrockTypes.FLOAT_LE);
+                    blue = wrapper.read(BedrockTypes.FLOAT_LE);
+                }
+                visuals.setCameraFade(fadeIn, hold, fadeOut, red, green, blue);
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // Target
+                final Position3f centerOffset = readOptionalPosition3f(wrapper);
+                final long entityUniqueId = wrapper.read(BedrockTypes.LONG_LE);
+                visuals.setCameraTarget(entityUniqueId, centerOffset);
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // RemoveTarget
+                if (wrapper.read(Types.BOOLEAN)) {
+                    visuals.clearCameraTarget();
+                }
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // FieldOfView
+                final float fov = wrapper.read(BedrockTypes.FLOAT_LE);
+                final float easeTime = wrapper.read(BedrockTypes.FLOAT_LE);
+                final String easeType = wrapper.read(BedrockTypes.STRING);
+                final boolean clearFov = wrapper.read(Types.BOOLEAN);
+                if (clearFov) {
+                    visuals.clearCameraFov();
+                } else {
+                    visuals.setCameraFov(fov, easeTime, easeType);
+                }
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // Spline
+                wrapper.read(BedrockTypes.FLOAT_LE); // totalTime
+                wrapper.read(Types.UNSIGNED_BYTE); // splineType
+                final int curveCount = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+                for (int i = 0; i < curveCount; i++) {
+                    wrapper.read(BedrockTypes.POSITION_3F);
+                }
+                final int progressCount = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+                for (int i = 0; i < progressCount; i++) {
+                    wrapper.read(BedrockTypes.FLOAT_LE); // value
+                    wrapper.read(BedrockTypes.FLOAT_LE); // time
+                    wrapper.read(BedrockTypes.STRING); // easeType
+                }
+                final int rotationCount = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+                for (int i = 0; i < rotationCount; i++) {
+                    wrapper.read(BedrockTypes.POSITION_3F); // value
+                    wrapper.read(BedrockTypes.FLOAT_LE); // time
+                    wrapper.read(BedrockTypes.STRING); // easeType
+                }
+                wrapper.read(BedrockTypes.STRING); // splineIdentifier
+                wrapper.read(Types.BOOLEAN); // loadFromJson
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // AttachToEntity
+                final long entityUniqueId = wrapper.read(BedrockTypes.LONG_LE);
+                visuals.setCameraAttach(entityUniqueId);
+                final Entity target = wrapper.user().get(EntityTracker.class).getEntityByUid(entityUniqueId);
+                if (target != null) {
+                    sendJavaCameraEntity(wrapper.user(), target.javaId());
+                }
+            }
+            if (wrapper.read(Types.BOOLEAN)) { // DetachFromEntity
+                if (wrapper.read(Types.BOOLEAN)) {
+                    visuals.clearCameraAttach();
+                    sendJavaCameraEntity(wrapper.user(), wrapper.user().get(EntityTracker.class).getClientPlayer().javaId());
+                }
             }
         });
         /*protocol.registerClientbound(ClientboundBedrockPackets.UPDATE_SOUND_DATA, null, wrapper -> {
@@ -150,8 +321,8 @@ public final class WorldEffectPackets {
             final BlockPosition position = wrapper.read(BedrockTypes.BLOCK_POSITION); // position
             final float volume = wrapper.read(BedrockTypes.FLOAT_LE); // volume
             final float pitch = wrapper.read(BedrockTypes.FLOAT_LE); // pitch
-            wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // loop count
-            wrapper.read(Types.BOOLEAN); // bypass listener range check
+            wrapper.read(BedrockTypes.VAR_INT); // loop count
+            final boolean bypassRange = wrapper.read(Types.BOOLEAN);
             if (wrapper.read(Types.BOOLEAN)) { // has server sound handle
                 wrapper.read(BedrockTypes.LONG_LE); // server sound handle
             }
@@ -159,18 +330,18 @@ public final class WorldEffectPackets {
                 wrapper.read(BedrockTypes.FLOAT_LE); // playback position
             }
 
-            final BedrockMappingData.JavaSound javaSound = BedrockProtocol.MAPPINGS.getBedrockToJavaSounds().get(name);
-            if (javaSound == null) {
+            final TranslatedSound sound = translateSound(wrapper.user(), name);
+            if (sound == null) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Unknown bedrock sound: " + name);
                 wrapper.cancel();
                 return;
             }
 
-            wrapper.write(Types.SOUND_EVENT, Holder.of(javaSound.id())); // sound id
-            wrapper.write(Types.VAR_INT, javaSound.category().ordinal()); // category
-            wrapper.write(Types.INT, position.x() * 8); // x
-            wrapper.write(Types.INT, position.y() * 8); // y
-            wrapper.write(Types.INT, position.z() * 8); // z
+            wrapper.write(Types.SOUND_EVENT, bypassRange ? Holder.of(new SoundEvent(sound.identifier(), Float.MAX_VALUE)) : sound.event());
+            wrapper.write(Types.VAR_INT, sound.category().ordinal());
+            wrapper.write(Types.INT, position.x()); // both editions already use one-eighth block units
+            wrapper.write(Types.INT, position.y());
+            wrapper.write(Types.INT, position.z());
             wrapper.write(Types.FLOAT, volume); // volume
             wrapper.write(Types.FLOAT, pitch); // pitch
             wrapper.write(Types.LONG, ThreadLocalRandom.current().nextLong()); // seed
@@ -183,15 +354,15 @@ public final class WorldEffectPackets {
             if (stopAll) {
                 wrapper.write(Types.BYTE, (byte) 0); // flags
             } else {
-                final BedrockMappingData.JavaSound javaSound = BedrockProtocol.MAPPINGS.getBedrockToJavaSounds().get(name);
-                if (javaSound == null) {
+                final TranslatedSound sound = translateSound(wrapper.user(), name);
+                if (sound == null) {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Unknown bedrock sound: " + name);
                     wrapper.cancel();
                     return;
                 }
 
                 wrapper.write(Types.BYTE, (byte) 2); // flags
-                wrapper.write(Types.STRING, javaSound.identifier()); // sound identifier
+                wrapper.write(Types.STRING, sound.identifier()); // sound identifier
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.SPAWN_PARTICLE_EFFECT, ClientboundPackets26_3.LEVEL_PARTICLES, wrapper -> {
@@ -241,6 +412,17 @@ public final class WorldEffectPackets {
             wrapper.read(BedrockTypes.OPTIONAL_POSITION_3F); // fire at position
 
             final boolean globalSound = isGlobal || Float.isNaN(position.x()) || Float.isNaN(position.y()) || Float.isNaN(position.z());
+            if (soundEvent.startsWith("record.") && !globalSound) {
+                final String song = soundEvent.substring("record.".length());
+                final int songId = jukeboxSongId(wrapper.user().get(GameSessionStorage.class).getJavaRegistries().getCompoundTag(RegistryKeys.JUKEBOX_SONG), song);
+                if ("null".equals(song) || songId >= 0) {
+                    wrapper.setPacketType(ClientboundPackets26_3.LEVEL_EVENT);
+                    writeJukeboxEvent(wrapper, new BlockPosition(MathUtil.floor(position.x()), MathUtil.floor(position.y()), MathUtil.floor(position.z())),
+                        "null".equals(song) ? net.raphimc.viabedrock.protocol.data.enums.java.LevelEvent.SOUND_STOP_JUKEBOX_SONG.getValue()
+                            : net.raphimc.viabedrock.protocol.data.enums.java.LevelEvent.SOUND_PLAY_JUKEBOX_SONG.getValue(), songId);
+                    return;
+                }
+            }
             final SoundDefinitions.ConfiguredSound configuredSound;
             switch (soundEvent) {
                 case "record.null" -> {
@@ -282,15 +464,15 @@ public final class WorldEffectPackets {
                     }
                 }
             }
-            final BedrockMappingData.JavaSound javaSound = BedrockProtocol.MAPPINGS.getBedrockToJavaSounds().get(configuredSound.sound());
-            if (javaSound == null) {
+            final TranslatedSound sound = translateSound(wrapper.user(), configuredSound.sound());
+            if (sound == null) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Unknown bedrock sound: " + configuredSound.sound());
                 wrapper.cancel();
                 return;
             }
 
-            wrapper.write(Types.SOUND_EVENT, Holder.of(javaSound.id())); // sound id
-            wrapper.write(Types.VAR_INT, javaSound.category().ordinal()); // category
+            wrapper.write(Types.SOUND_EVENT, sound.event());
+            wrapper.write(Types.VAR_INT, sound.category().ordinal());
             wrapper.write(Types.INT, (int) (position.x() * 8F)); // x
             wrapper.write(Types.INT, (int) (position.y() * 8F)); // y
             wrapper.write(Types.INT, (int) (position.z() * 8F)); // z
@@ -504,7 +686,7 @@ public final class WorldEffectPackets {
                 }
             }
         });
-        protocol.registerClientbound(ClientboundBedrockPackets.LEVEL_EVENT_GENERIC, ClientboundPackets26_3.LEVEL_PARTICLES, wrapper -> {
+        final PacketHandler levelEventGenericHandler = wrapper -> {
             final int rawLevelEvent = wrapper.read(BedrockTypes.VAR_INT); // event id
             final CompoundTag data = (CompoundTag) wrapper.read(BedrockTypes.COMPOUND_TAG_VALUE); // data
 
@@ -676,7 +858,11 @@ public final class WorldEffectPackets {
                     wrapper.cancel();
                 }
             }
-        });
+        };
+        protocol.registerClientboundTransition(ClientboundBedrockPackets.LEVEL_EVENT_GENERIC,
+            State.CONFIGURATION, (PacketHandler) PacketWrapper::cancel,
+            ClientboundPackets26_3.LEVEL_PARTICLES, levelEventGenericHandler
+        );
         protocol.registerClientbound(ClientboundBedrockPackets.BLOCK_EVENT, ClientboundPackets26_3.BLOCK_EVENT, wrapper -> {
             final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
             final BlockStateRewriter blockStateRewriter = wrapper.user().get(BlockStateRewriter.class);
@@ -743,6 +929,34 @@ public final class WorldEffectPackets {
         });
     }
 
+    static int jukeboxSongId(final CompoundTag registry, final String song) {
+        if (registry == null) {
+            return -1;
+        }
+        final String key = Key.namespaced(song);
+        int id = 0;
+        for (String registeredSong : registry.keySet()) {
+            if (registeredSong.equals(key)) {
+                return id;
+            }
+            id++;
+        }
+        return -1;
+    }
+
+    static void writeJukeboxEvent(final PacketWrapper wrapper, final BlockPosition position, final int event, final int songId) {
+        wrapper.write(Types.INT, event);
+        wrapper.write(Types.BLOCK_POSITION1_14, position);
+        wrapper.write(Types.INT, songId);
+        wrapper.write(Types.BOOLEAN, false);
+    }
+
+    static void stopJukeboxSong(final UserConnection user, final BlockPosition position) {
+        final PacketWrapper wrapper = PacketWrapper.create(ClientboundPackets26_3.LEVEL_EVENT, user);
+        writeJukeboxEvent(wrapper, position, net.raphimc.viabedrock.protocol.data.enums.java.LevelEvent.SOUND_STOP_JUKEBOX_SONG.getValue(), 0);
+        wrapper.scheduleSend(BedrockProtocol.class);
+    }
+
     private static SoundDefinitions.ConfiguredSound tryFindSound(final UserConnection user, final String soundEvent, final int data, final String entityIdentifier, final boolean isBabyMob) {
         final Map<String, SoundDefinitions.ConfiguredSound> soundEvents = BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().get(soundEvent);
         if (soundEvents == null) {
@@ -750,9 +964,17 @@ public final class WorldEffectPackets {
         }
         SoundDefinitions.ConfiguredSound configuredSound = null;
         if (!entityIdentifier.isEmpty()) { // entity specific sound
-            configuredSound = soundEvents.get(Key.namespaced(entityIdentifier));
+            final String entityId = Key.namespaced(entityIdentifier);
+            configuredSound = soundEvents.get(entityId);
+            if (configuredSound == null && "minecraft:chicken".equals(entityId) && soundEvent.endsWith(".baby")) {
+                final String adultEvent = soundEvent.substring(0, soundEvent.length() - ".baby".length());
+                final Map<String, SoundDefinitions.ConfiguredSound> adultSounds = BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().get(adultEvent);
+                if (adultSounds != null && (configuredSound = adultSounds.get(entityId)) != null) {
+                    return babyMobSound(adultEvent, entityId, configuredSound);
+                }
+            }
             if (isBabyMob && configuredSound != null) {
-                configuredSound = new SoundDefinitions.ConfiguredSound(configuredSound.sound(), configuredSound.minVolume(), configuredSound.maxVolume(), configuredSound.minPitch() + 0.5F, configuredSound.maxPitch() + 0.5F);
+                configuredSound = babyMobSound(soundEvent, entityId, configuredSound);
             }
         }
         if (configuredSound == null && data != -1) { // block specific sound
@@ -780,7 +1002,83 @@ public final class WorldEffectPackets {
         return configuredSound;
     }
 
+    private static TranslatedSound translateSound(final UserConnection user, final String name) {
+        final BedrockMappingData.JavaSound vanilla = BedrockProtocol.MAPPINGS.getBedrockToJavaSounds().get(name);
+        final ResourcePackStorage packs = user.get(ResourcePackStorage.class);
+        if (packs != null && packs.isLoadedOnJavaClient()) {
+            final String custom = packs.getConvertedSounds().get(name);
+            if (custom != null) {
+                final SoundDefinitions.SoundDefinition definition = packs.getSounds().soundDefinitions().get(name);
+                final String category = definition != null && definition.category() != null ? definition.category() : "";
+                final SoundSource source = vanilla != null ? vanilla.category() : switch (category) {
+                    case "music" -> SoundSource.MUSIC;
+                    case "record" -> SoundSource.RECORDS;
+                    case "weather" -> SoundSource.WEATHER;
+                    case "block" -> SoundSource.BLOCKS;
+                    case "hostile" -> SoundSource.HOSTILE;
+                    case "neutral" -> SoundSource.NEUTRAL;
+                    case "player" -> SoundSource.PLAYERS;
+                    case "ambient" -> SoundSource.AMBIENT;
+                    case "voice" -> SoundSource.VOICE;
+                    case "ui" -> SoundSource.UI;
+                    default -> SoundSource.MASTER;
+                };
+                return new TranslatedSound(Holder.of(new SoundEvent(custom, null)), custom, source);
+            }
+        }
+        return vanilla == null ? null : new TranslatedSound(Holder.of(vanilla.id()), vanilla.identifier(), vanilla.category());
+    }
+
+    private static Float readOptionalFloat(final PacketWrapper wrapper) {
+        return wrapper.read(Types.BOOLEAN) ? wrapper.read(BedrockTypes.FLOAT_LE) : null;
+    }
+
+    private static Boolean readOptionalBoolean(final PacketWrapper wrapper) {
+        return wrapper.read(Types.BOOLEAN) ? wrapper.read(Types.BOOLEAN) : null;
+    }
+
+    private static Short readOptionalUnsignedByte(final PacketWrapper wrapper) {
+        return wrapper.read(Types.BOOLEAN) ? wrapper.read(Types.UNSIGNED_BYTE) : null;
+    }
+
+    private static String readOptionalString(final PacketWrapper wrapper) {
+        return wrapper.read(Types.BOOLEAN) ? wrapper.read(BedrockTypes.STRING) : null;
+    }
+
+    private static Position2f readOptionalPosition2f(final PacketWrapper wrapper) {
+        return wrapper.read(Types.BOOLEAN) ? wrapper.read(BedrockTypes.POSITION_2F) : null;
+    }
+
+    private static Position3f readOptionalPosition3f(final PacketWrapper wrapper) {
+        return wrapper.read(Types.BOOLEAN) ? wrapper.read(BedrockTypes.POSITION_3F) : null;
+    }
+
+    private static SoundDefinitions.ConfiguredSound babyMobSound(final String soundEvent, final String entityIdentifier, final SoundDefinitions.ConfiguredSound sound) {
+        if ("minecraft:chicken".equals(entityIdentifier)) {
+            final String babyChickenSound = switch (soundEvent) {
+                case "ambient" -> "mob.baby_chicken.ambient";
+                case "death" -> "mob.baby_chicken.death";
+                case "hurt" -> "mob.baby_chicken.hurt";
+                case "step" -> "mob.baby_chicken.step";
+                default -> null;
+            };
+            if (babyChickenSound != null) {
+                return new SoundDefinitions.ConfiguredSound(babyChickenSound, sound.minVolume(), sound.maxVolume(), sound.minPitch(), sound.maxPitch());
+            }
+        }
+        return new SoundDefinitions.ConfiguredSound(sound.sound(), sound.minVolume(), sound.maxVolume(), sound.minPitch() + 0.5F, sound.maxPitch() + 0.5F);
+    }
+
+    private static void sendJavaCameraEntity(final UserConnection user, final int javaEntityId) {
+        final PacketWrapper setCamera = PacketWrapper.create(ClientboundPackets26_3.SET_CAMERA, user);
+        setCamera.write(Types.VAR_INT, javaEntityId);
+        setCamera.send(BedrockProtocol.class);
+    }
+
     private WorldEffectPackets() {
+    }
+
+    private record TranslatedSound(Holder<SoundEvent> event, String identifier, SoundSource category) {
     }
 
 }

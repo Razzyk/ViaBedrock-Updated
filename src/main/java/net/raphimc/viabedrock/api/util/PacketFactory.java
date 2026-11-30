@@ -39,6 +39,7 @@ import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.CustomChatCompletionsAction;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
+import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 public final class PacketFactory {
@@ -81,7 +82,7 @@ public final class PacketFactory {
 
     public static void sendJavaContainerProperties(final UserConnection user, final Container container, final short property, final short value) {
         final PacketWrapper containerSetProperty = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_DATA, user);
-        containerSetProperty.write(Types.VAR_INT, (int) container.javaContainerId()); // container id
+        containerSetProperty.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId())); // container id
         containerSetProperty.write(Types.SHORT, property); // property id
         containerSetProperty.write(Types.SHORT, value); // property value
         containerSetProperty.send(BedrockProtocol.class);
@@ -115,6 +116,13 @@ public final class PacketFactory {
     }
 
     public static void sendJavaBlockChangedAck(final UserConnection user, final int sequence) {
+        final ChunkTracker chunks = user.get(ChunkTracker.class);
+        if (chunks == null || !chunks.deferBlockAcknowledgement(sequence)) {
+            sendJavaBlockChangedAckNow(user, sequence);
+        }
+    }
+
+    public static void sendJavaBlockChangedAckNow(final UserConnection user, final int sequence) {
         final PacketWrapper blockChangedAck = PacketWrapper.create(ClientboundPackets26_3.BLOCK_CHANGED_ACK, user);
         blockChangedAck.write(Types.VAR_INT, sequence); // sequence number
         blockChangedAck.send(BedrockProtocol.class);
@@ -160,7 +168,7 @@ public final class PacketFactory {
     }
 
     public static void writeJavaContainerSetContent(final PacketWrapper wrapper, final Container container) {
-        wrapper.write(Types.VAR_INT, (int) container.javaContainerId()); // container id
+        wrapper.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId())); // container id
         wrapper.write(Types.VAR_INT, 0); // revision
         wrapper.write(VersionedTypes.V26_3.itemArray, container.getJavaItems()); // items
         wrapper.write(VersionedTypes.V26_3.item, wrapper.user().get(InventoryTracker.class).getHudContainer().getJavaItem(0)); // cursor item

@@ -125,10 +125,12 @@ public class InventoryContainer extends Container {
     public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
         final InventoryTracker inventory = this.user.get(InventoryTracker.class);
         if (javaSlot == 0) {
-            return CraftingGrid.take(this.user, inventory.getHudContainer(), 4, revision, action);
+            return CraftingGrid.take(this.user, inventory.getHudContainer(), 4, revision, button, action);
         }
         final boolean handled = super.handleClick(revision, javaSlot, button, action);
-        if (handled && ((javaSlot >= 1 && javaSlot <= 4) || action == ContainerInput.QUICK_CRAFT)) {
+        final boolean isDragStep = action == ContainerInput.QUICK_CRAFT && (button & 3) != 2;
+        if (handled && !isDragStep
+            && ((javaSlot >= 1 && javaSlot <= 4) || action == ContainerInput.QUICK_CRAFT || action == ContainerInput.PICKUP_ALL)) {
             CraftingGrid.refreshPreview(this.user, inventory.getHudContainer());
             inventory.resyncJavaInventory();
         }
@@ -145,10 +147,25 @@ public class InventoryContainer extends Container {
         setHeldSlot.send(BedrockProtocol.class);
     }
 
-    public void setSelectedHotbarSlot(final byte slot, final PacketWrapper mobEquipment) {
+    public boolean selectHotbarSlot(final int slot) {
+        if (slot < 0 || slot >= 9) {
+            return false;
+        }
+        if (this.selectedHotbarSlot != slot) {
+            this.selectedHotbarSlot = (byte) slot;
+            this.user.get(EntityTracker.class).getClientPlayer().setUsingItem(false);
+        }
+        return true;
+    }
+
+    public void setSelectedHotbarSlot(final int slot, final PacketWrapper mobEquipment) {
         final BedrockItem oldItem = this.getItem(this.selectedHotbarSlot);
+        if (!this.selectHotbarSlot(slot)) {
+            mobEquipment.cancel();
+            this.sendSelectedHotbarSlotToClient();
+            return;
+        }
         final BedrockItem newItem = this.getItem(slot);
-        this.selectedHotbarSlot = slot;
         this.onSelectedHotbarSlotChanged(oldItem, newItem, mobEquipment);
     }
 

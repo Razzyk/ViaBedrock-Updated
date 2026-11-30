@@ -18,55 +18,210 @@
 package net.raphimc.viabedrock.protocol.storage;
 
 import com.viaversion.viaversion.api.connection.StorableObject;
+import io.netty.util.concurrent.ScheduledFuture;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
 import net.raphimc.viabedrock.api.resourcepack.content.ZipContent;
+
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 
 public class ResourcePackDownloadTracker implements StorableObject {
 
+    private static final long MAX_PACK_SIZE = 512L * 1024L * 1024L; // 512 MiB
+    private static final long MAX_DOWNLOADED_BYTES = 1024L * 1024L * 1024L; // 1 GiB
+
     private final Map<String, Download> downloads = new HashMap<>();
+    private final long maxDownloadedBytes;
+    private long downloadedBytes;
+
+    public ResourcePackDownloadTracker() {
+        this(MAX_DOWNLOADED_BYTES);
+    }
+
+    ResourcePackDownloadTracker(final long maxDownloadedBytes) {
+        this.maxDownloadedBytes = maxDownloadedBytes;
+    }
 
     public Download add(final String key, final long size, final long chunkSize, final byte[] hash) {
-        if (size <= 0 || size > Integer.MAX_VALUE || chunkSize <= 0) {
-            throw new IllegalArgumentException("Invalid resource pack size");
+        if (size <= 0L || size > MAX_PACK_SIZE || chunkSize <= 0L) {
+            throw new IllegalArgumentException("Invalid resource pack size (" + size + ") or chunk size (" + chunkSize + ")");
         }
-        final Download download = new Download(hash, chunkSize, new boolean[(int) ((size - 1) / chunkSize + 1)], new byte[(int) size]);
-        this.downloads.put(key, download);
+        final String normalizedKey = normalizeKey(key);
+        final Download previous = this.downloads.remove(normalizedKey);
+        if (previous != null) {
+            previous.cancelRetryTask();
+            this.release(previous.data.length);
+        }
+        this.reserve(size);
+        final int chunkCount = Math.toIntExact((size - 1L) / chunkSize + 1L);
+        final Download download = new Download(key, hash != null ? hash : new byte[0], chunkSize, new boolean[chunkCount], new byte[(int) size]);
+        this.downloads.put(normalizedKey, download);
         return download;
     }
 
+    public synchronized void reserve(final long bytes) {
+        if (bytes < 0L || bytes > this.maxDownloadedBytes - this.downloadedBytes) {
+            throw new IllegalStateException("Resource packs exceed the download limit of " + this.maxDownloadedBytes + " bytes");
+        }
+        this.downloadedBytes += bytes;
+    }
+
+    public synchronized void release(final long bytes) {
+        this.downloadedBytes = Math.max(0L, this.downloadedBytes - Math.max(0L, bytes));
+    }
+
     public Download get(final String key) {
-        return this.downloads.get(key);
+        if (key == null) {
+            return null;
+        }
+        final String normalizedKey = normalizeKey(key);
+        final Download direct = this.downloads.get(normalizedKey);
+        if (direct != null) {
+            return direct;
+        }
+        final String uuidPrefix = extractUuidPrefix(normalizedKey);
+        for (Map.Entry<String, Download> entry : this.downloads.entrySet()) {
+            if (extractUuidPrefix(entry.getKey()).equals(uuidPrefix)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     public void remove(final String key) {
-        this.downloads.remove(key);
+        if (key == null) {
+            return;
+        }
+        final String normalizedKey = normalizeKey(key);
+        final Download direct = this.downloads.remove(normalizedKey);
+        if (direct != null) {
+            direct.cancelRetryTask();
+            return;
+        }
+        final String uuidPrefix = extractUuidPrefix(normalizedKey);
+        final var iterator = this.downloads.entrySet().iterator();
+        while (iterator.hasNext()) {
+            final Map.Entry<String, Download> entry = iterator.next();
+            if (extractUuidPrefix(entry.getKey()).equals(uuidPrefix)) {
+                entry.getValue().cancelRetryTask();
+                iterator.remove();
+                return;
+            }
+        }
     }
 
-    public record Download(byte[] hash, long chunkSize, boolean[] receivedChunks, byte[] data) {
+    public void clear() {
+        for (Download download : this.downloads.values()) {
+            download.cancelRetryTask();
+        }
+        this.downloads.clear();
+    }
+
+    @Override
+    public void onRemove() {
+        this.clear();
+    }
+
+    private static String normalizeKey(final String key) {
+        return key.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String extractUuidPrefix(final String normalizedKey) {
+        final int underscore = normalizedKey.indexOf('_');
+        return underscore >= 0 ? normalizedKey.substring(0, underscore) : normalizedKey;
+    }
+
+    public static final class Download {
+
+        private final String wireKey;
+        private final byte[] hash;
+        private final long chunkSize;
+        private final boolean[] receivedChunks;
+        private final byte[] data;
+        private int retryCount;
+        private ScheduledFuture<?> retryTask;
+
+        public Download(final String wireKey, final byte[] hash, final long chunkSize, final boolean[] receivedChunks, final byte[] data) {
+            this.wireKey = wireKey;
+            this.hash = hash;
+            this.chunkSize = chunkSize;
+            this.receivedChunks = receivedChunks;
+            this.data = data;
+        }
+
+        public String wireKey() {
+            return this.wireKey;
+        }
+
+        public byte[] hash() {
+            return this.hash;
+        }
+
+        public long chunkSize() {
+            return this.chunkSize;
+        }
+
+        public boolean[] receivedChunks() {
+            return this.receivedChunks;
+        }
+
+        public byte[] data() {
+            return this.data;
+        }
+
+        public long nextPendingChunk() {
+            for (int i = 0; i < this.receivedChunks.length; i++) {
+                if (!this.receivedChunks[i]) {
+                    return i;
+                }
+            }
+            return -1L;
+        }
+
+        public int incrementRetryCount() {
+            return ++this.retryCount;
+        }
+
+        public void setRetryTask(final ScheduledFuture<?> retryTask) {
+            this.cancelRetryTask();
+            this.retryTask = retryTask;
+        }
+
+        public void cancelRetryTask() {
+            if (this.retryTask != null) {
+                this.retryTask.cancel(false);
+                this.retryTask = null;
+            }
+        }
 
         public ResourcePack processDataChunk(final long chunk, final byte[] data) {
-            if (chunk < 0 || chunk >= this.receivedChunks.length) {
-                throw new IllegalStateException("Received out of bounds chunk");
+            if (chunk < 0L || chunk >= this.receivedChunks.length) {
+                throw new IllegalStateException("Received out of bounds chunk " + chunk + " (total " + this.receivedChunks.length + ")");
             }
-            if (this.receivedChunks[(int) chunk]) {
+            final int chunkIndex = (int) chunk;
+            if (this.receivedChunks[chunkIndex]) {
                 return null;
             }
             final int offset = Math.toIntExact(chunk * this.chunkSize);
-            if (data.length != Math.min(this.chunkSize, this.data.length - offset)) {
-                throw new IllegalStateException("Received invalid resource pack chunk size");
+            final int expectedSize = (int) Math.min(this.chunkSize, this.data.length - offset);
+            if (data.length != expectedSize) {
+                throw new IllegalStateException("Received invalid resource pack chunk size for chunk " + chunk + ": expected " + expectedSize + ", got " + data.length);
             }
 
             System.arraycopy(data, 0, this.data, offset, data.length);
-            this.receivedChunks[Math.toIntExact(chunk)] = true;
+            this.receivedChunks[chunkIndex] = true;
+            this.retryCount = 0;
             if (this.hasReceivedAllChunks()) {
+                this.cancelRetryTask();
                 try {
                     final MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-                    final byte[] hash = sha256.digest(this.data);
-                    if (this.hash.length != 0 && !Arrays.equals(hash, this.hash)) {
+                    final byte[] digest = sha256.digest(this.data);
+                    if (!this.matchesExpectedHash(digest)) {
                         throw new IllegalStateException("Hash mismatch");
                     }
                 } catch (final Throwable e) {
@@ -80,6 +235,20 @@ public class ResourcePackDownloadTracker implements StorableObject {
             } else {
                 return null;
             }
+        }
+
+        private boolean matchesExpectedHash(final byte[] sha256Digest) {
+            if (this.hash.length == 0) {
+                return true;
+            }
+            if (this.hash.length == 32) {
+                return Arrays.equals(sha256Digest, this.hash);
+            }
+            if (this.hash.length == 64) {
+                final String expectedHex = new String(this.hash, StandardCharsets.US_ASCII);
+                return HexFormat.of().formatHex(sha256Digest).equalsIgnoreCase(expectedHex);
+            }
+            return Arrays.equals(sha256Digest, this.hash);
         }
 
         private boolean hasReceivedAllChunks() {

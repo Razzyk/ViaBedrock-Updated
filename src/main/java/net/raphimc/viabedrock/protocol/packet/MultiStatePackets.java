@@ -40,6 +40,7 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.MinecraftPac
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PacketViolationSeverity;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PacketViolationType;
 import net.raphimc.viabedrock.protocol.storage.ChannelStorage;
+import net.raphimc.viabedrock.protocol.storage.ChunkRadiusNegotiation;
 import net.raphimc.viabedrock.protocol.storage.ClientSettingsStorage;
 import net.raphimc.viabedrock.protocol.storage.PacketSyncStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
@@ -122,7 +123,7 @@ public final class MultiStatePackets {
         final int particleStatus = wrapper.read(Types.VAR_INT); // particle status
         wrapper.user().put(new ClientSettingsStorage(locale, viewDistance, chatVisibility, chatColors, skinParts, mainHand, textFiltering, allowsListing, particleStatus));
 
-        wrapper.write(BedrockTypes.VAR_INT, (int) viewDistance); // radius
+        wrapper.write(BedrockTypes.VAR_INT, wrapper.user().get(ChunkRadiusNegotiation.class).updateRequest(viewDistance)); // radius
         wrapper.write(Types.BYTE, ProtocolConstants.BEDROCK_REQUEST_CHUNK_RADIUS_MAX_RADIUS); // max radius
     };
 

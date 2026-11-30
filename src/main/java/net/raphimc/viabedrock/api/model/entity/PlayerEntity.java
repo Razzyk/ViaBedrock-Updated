@@ -27,6 +27,7 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets
 import net.raphimc.viabedrock.api.util.StringUtil;
 import net.raphimc.viabedrock.api.util.TextUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.java.PlayerTeamMethod;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.TeamCollisionRule;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.TeamVisibility;
@@ -34,6 +35,7 @@ import net.raphimc.viabedrock.protocol.data.generated.java.Attributes;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.model.EntityAttribute;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
+import net.raphimc.viabedrock.protocol.model.Position3f;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +45,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class PlayerEntity extends LivingEntity {
 
     protected PlayerAbilities abilities;
+
+    // AddPlayer supplies feet and MovePlayer supplies the eye position. Neither seeds sparse actor updates.
+    private Position3f actorPosition = Position3f.ZERO;
+    private Position3f actorRotation = Position3f.ZERO;
 
     public PlayerEntity(final UserConnection user, final long runtimeId, final int javaId, final UUID javaUuid, final PlayerAbilities abilities) {
         super(user, abilities.entityUniqueId(), runtimeId, "minecraft:player", javaId, javaUuid, EntityTypes26_3.PLAYER);
@@ -67,14 +73,24 @@ public class PlayerEntity extends LivingEntity {
 
     public final void updateName(final String name) {
         this.setName(name);
+        this.sendTeamName(this.entityData.containsKey(ActorDataIds.NAME) ? this.displayName() : this.translatedName(name));
+    }
 
+    @Override
+    protected void updateNameTag(final List<EntityData> javaEntityData) {
+        if (this.entityData.containsKey(ActorDataIds.NAME)) {
+            this.sendTeamName(this.displayName());
+        }
+    }
+
+    private void sendTeamName(final String label) {
         final PacketWrapper setPlayerTeam = PacketWrapper.create(ClientboundPackets26_3.SET_PLAYER_TEAM, this.user);
         setPlayerTeam.write(Types.STRING, "vb_" + this.javaId); // team name
         setPlayerTeam.write(Types.BYTE, (byte) PlayerTeamMethod.CHANGE.ordinal()); // mode
         setPlayerTeam.write(Types.TAG, TextUtil.stringToNbt("vb_" + this.javaId)); // display name
-        setPlayerTeam.write(Types.TAG, TextUtil.stringToNbt(name)); // prefix
+        setPlayerTeam.write(Types.TAG, TextUtil.stringToNbt(label)); // prefix
         setPlayerTeam.write(Types.TAG, TextUtil.stringToNbt("")); // suffix
-        setPlayerTeam.write(Types.VAR_INT, TeamVisibility.ALWAYS.ordinal()); // name tag visibility
+        setPlayerTeam.write(Types.VAR_INT, (label.isBlank() ? TeamVisibility.NEVER : TeamVisibility.ALWAYS).ordinal()); // name tag visibility
         setPlayerTeam.write(Types.VAR_INT, TeamCollisionRule.NEVER.ordinal()); // collision rule
         setPlayerTeam.write(Types.BOOL_OPTIONAL_VAR_INT, null); // color
         setPlayerTeam.write(Types.BYTE, (byte) 3); // flags
@@ -104,6 +120,21 @@ public class PlayerEntity extends LivingEntity {
     @Override
     public float eyeOffset() {
         return 1.62F;
+    }
+
+    public Position3f actorPosition() {
+        return this.actorPosition;
+    }
+
+    public Position3f actorRotation() {
+        return this.actorRotation;
+    }
+
+    public void updateActorTransform(final Position3f position, final Position3f rotation) {
+        this.actorPosition = position;
+        this.actorRotation = rotation;
+        this.setPosition(position);
+        this.setRotation(rotation);
     }
 
     public PlayerAbilities abilities() {

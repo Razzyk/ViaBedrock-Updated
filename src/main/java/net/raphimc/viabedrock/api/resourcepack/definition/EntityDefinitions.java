@@ -17,6 +17,8 @@
  */
 package net.raphimc.viabedrock.api.resourcepack.definition;
 
+import com.viaversion.viaversion.libs.gson.JsonElement;
+import com.viaversion.viaversion.libs.gson.JsonObject;
 import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
@@ -33,14 +35,30 @@ import java.util.logging.Level;
 public class EntityDefinitions {
 
     private final Map<String, EntityDefinition> entities = new HashMap<>();
+    private final Map<String, JsonObject> descriptions = new HashMap<>();
 
     public EntityDefinitions(final ResourcePackStorage resourcePackStorage) {
         for (ResourcePack pack : resourcePackStorage.getPackStackBottomToTop()) {
             for (String entityPath : pack.content().getFilesDeep("entity/", ".json")) {
                 try {
-                    final BedrockEntityData entityData = BedrockEntityParser.parse(pack.content().getString(entityPath));
-                    final String identifier = Key.namespaced(entityData.getIdentifier());
+                    final JsonObject document = pack.content().getJson(entityPath);
+                    if (document == null) {
+                        continue;
+                    }
+                    final JsonObject entity = document.getAsJsonObject("minecraft:client_entity");
+                    if (entity == null || !entity.has("description") || !entity.get("description").isJsonObject()) {
+                        continue;
+                    }
+                    final JsonObject description = entity.getAsJsonObject("description");
+                    if (!description.has("identifier")) {
+                        continue;
+                    }
+                    final String identifier = Key.namespaced(description.get("identifier").getAsString());
+                    final JsonObject merged = mergeDescriptions(this.descriptions.get(identifier), description);
+                    entity.add("description", merged);
+                    final BedrockEntityData entityData = BedrockEntityParser.parse(document.toString());
                     this.entities.put(identifier, new EntityDefinition(identifier, entityData));
+                    this.descriptions.put(identifier, merged);
                 } catch (final Throwable e) {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse entity definition " + entityPath + " in pack " + pack.key(), e);
                 }
@@ -50,6 +68,23 @@ public class EntityDefinitions {
 
     public EntityDefinition get(final String identifier) {
         return this.entities.get(identifier);
+    }
+
+    public JsonObject getDescription(final String identifier) {
+        final JsonObject description = this.descriptions.get(identifier);
+        return description == null ? null : description.deepCopy();
+    }
+
+    public static JsonObject mergeDescriptions(final JsonObject lower, final JsonObject higher) {
+        final JsonObject merged = lower == null ? new JsonObject() : lower.deepCopy();
+        for (final Map.Entry<String, JsonElement> entry : higher.entrySet()) {
+            final JsonElement inherited = merged.get(entry.getKey());
+            final JsonElement replacement = entry.getValue();
+            merged.add(entry.getKey(), inherited != null && inherited.isJsonObject() && replacement.isJsonObject()
+                ? mergeDescriptions(inherited.getAsJsonObject(), replacement.getAsJsonObject())
+                : replacement.deepCopy());
+        }
+        return merged;
     }
 
     public Map<String, EntityDefinition> entities() {

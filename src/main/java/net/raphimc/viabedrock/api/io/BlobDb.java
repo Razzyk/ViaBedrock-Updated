@@ -52,31 +52,22 @@ public class BlobDb implements Closeable {
             while (!Thread.interrupted()) {
                 try {
                     Thread.sleep(1000);
-                    final Set<Long> writtenKeys = new HashSet<>();
-                    for (Map.Entry<Long, byte[]> entry : this.pendingWrites.entrySet()) {
-                        try {
-                            this.putNow(entry.getKey(), entry.getValue());
-                            writtenKeys.add(entry.getKey());
-                        } catch (final Throwable e) {
-                            Via.getPlatform().getLogger().log(Level.SEVERE, "Failed to write pending blob", e);
-                            break;
-                        }
-                    }
-                    writtenKeys.forEach(this.pendingWrites::remove);
+                    this.flushPendingWrites();
                 } catch (final InterruptedException e) {
                     break;
                 }
             }
         }, "BlobDB Write Thread");
+        this.writeThread.setDaemon(true);
         this.writeThread.start();
     }
 
     public synchronized void save() throws IOException {
+        this.flushPendingWrites();
         if (!this.indexDirty) {
             return;
         }
 
-        this.waitForWrites();
         try (DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(this.indexFile)))) {
             dos.write(MAGIC);
             dos.writeInt(VERSION);
@@ -86,6 +77,25 @@ public class BlobDb implements Closeable {
             }
         }
         this.indexDirty = false;
+    }
+
+    private synchronized void flushPendingWrites() {
+        if (this.pendingWrites.isEmpty()) {
+            return;
+        }
+        final Set<Long> writtenKeys = new HashSet<>();
+        for (Map.Entry<Long, byte[]> entry : this.pendingWrites.entrySet()) {
+            try {
+                if (!this.index.containsKey(entry.getKey())) {
+                    this.putNow(entry.getKey(), entry.getValue());
+                }
+                writtenKeys.add(entry.getKey());
+            } catch (final Throwable e) {
+                Via.getPlatform().getLogger().log(Level.SEVERE, "Failed to write pending blob", e);
+                break;
+            }
+        }
+        writtenKeys.forEach(this.pendingWrites::remove);
     }
 
     public synchronized boolean contains(final long key) {
@@ -133,13 +143,7 @@ public class BlobDb implements Closeable {
     }
 
     public void waitForWrites() {
-        while (!this.pendingWrites.isEmpty()) {
-            try {
-                Thread.sleep(50);
-            } catch (final InterruptedException e) {
-                break;
-            }
-        }
+        this.flushPendingWrites();
     }
 
     @Override

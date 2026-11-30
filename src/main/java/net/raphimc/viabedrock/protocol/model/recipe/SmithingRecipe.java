@@ -23,6 +23,7 @@ import com.viaversion.viaversion.api.type.Types;
 
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 
+import java.util.List;
 import java.util.UUID;
 
 public class SmithingRecipe extends Recipe {
@@ -41,13 +42,28 @@ public class SmithingRecipe extends Recipe {
     }
 
     @Override
+    public boolean isRecipeBookDisplayable() {
+        return "smithing_table".equals(this.getRecipeTag()) && !this.result.isEmpty();
+    }
+
+    @Override
+    public int getJavaRecipeBookCategory() {
+        return 11; // smithing
+    }
+
+    @Override
+    public List<ItemDescriptor> getRecipeIngredients() {
+        return List.of(this.template, this.baseIngredient, this.additionIngredient);
+    }
+
+    @Override
     public void writeJavaRecipeData(final PacketWrapper packet, final UserConnection user) {
-        packet.write(Types.VAR_INT, 4); // Smithing recipe type
+        packet.write(Types.VAR_INT, 4); // smithing
         this.template.writeJavaIngredientData(packet, user);
         this.baseIngredient.writeJavaIngredientData(packet, user);
         this.additionIngredient.writeJavaIngredientData(packet, user);
-        new ItemDescriptor.DefaultDescriptor(this.result.identifier(), this.result.auxValue()).writeJavaIngredientData(packet, user);
-        new ItemDescriptor.InvalidDescriptor().writeJavaIngredientData(packet, user); //TODO: Crafting Station
+        ItemDescriptor.writeJavaItemSlotDisplay(packet, user, this.result);
+        ItemDescriptor.writeJavaNamedItemSlotDisplay(packet, "minecraft:smithing_table");
     }
 
     @Override

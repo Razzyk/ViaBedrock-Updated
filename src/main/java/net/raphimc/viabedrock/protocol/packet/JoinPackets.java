@@ -48,11 +48,11 @@ import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.DataValues;
-import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
 import net.raphimc.viabedrock.protocol.data.enums.Dimension;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
 import net.raphimc.viabedrock.protocol.data.enums.java.Relative;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.CustomChatCompletionsAction;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.PlayerInfoUpdateAction;
 import net.raphimc.viabedrock.protocol.data.generated.java.Attributes;
 import net.raphimc.viabedrock.protocol.model.*;
@@ -174,6 +174,7 @@ public final class JoinPackets {
 
                     clientPlayer.setRotation(new Position3f(clientPlayer.rotation().x(), clientPlayer.rotation().y(), clientPlayer.rotation().y()));
                     clientPlayer.setInitiallySpawned();
+                    wrapper.user().get(ChunkRadiusNegotiation.class).markSpawned();
 
                     PacketFactory.sendBedrockLoadingScreen(wrapper.user(), ServerboundLoadingScreenPacketType.EndLoadingScreen, null);
                     final PacketWrapper setLocalPlayerAsInitialized = PacketWrapper.create(ServerboundBedrockPackets.SET_LOCAL_PLAYER_AS_INITIALIZED, wrapper.user());
@@ -206,6 +207,9 @@ public final class JoinPackets {
         protocol.registerClientboundTransition(ClientboundBedrockPackets.START_GAME,
             State.CONFIGURATION, (PacketHandler) wrapper -> {
                 wrapper.cancel();
+                if (wrapper.user().has(JoinGameStorage.class)) {
+                    return;
+                }
                 final GameSessionStorage gameSession = wrapper.user().get(GameSessionStorage.class);
                 ResourcePackStorage resourcePackStorage = wrapper.user().get(ResourcePackStorage.class);
                 if (resourcePackStorage == null) {
@@ -230,6 +234,7 @@ public final class JoinPackets {
                 final GameType levelGameType = GameType.getByValue(wrapper.read(BedrockTypes.VAR_INT), GameType.Undefined); // level game type
                 final boolean hardcore = wrapper.read(Types.BOOLEAN); // hardcore
                 final Difficulty difficulty = Difficulty.getByValue(wrapper.read(BedrockTypes.VAR_INT), Difficulty.Unknown); // difficulty
+                wrapper.user().get(GameSessionStorage.class).setDifficulty(difficulty);
                 wrapper.read(BedrockTypes.BLOCK_POSITION); // default spawn position
                 wrapper.read(Types.BOOLEAN); // achievements disabled
                 final EditorWorldType editorWorldType = EditorWorldType.getByValue(wrapper.read(BedrockTypes.VAR_INT)); // world editor type
@@ -324,8 +329,9 @@ public final class JoinPackets {
                         wrapper.read(BedrockTypes.STRING); // store name
                     }
                     if (wrapper.read(Types.BOOLEAN)) { // has presence info
-                        wrapper.read(BedrockTypes.STRING); // experience name
-                        wrapper.read(BedrockTypes.STRING); // world name
+                        if (wrapper.read(Types.BOOLEAN)) { // has rich presence id
+                            wrapper.read(BedrockTypes.STRING); // rich presence id
+                        }
                     }
                 }
                 wrapper.read(BedrockTypes.STRING); // server id
@@ -335,7 +341,7 @@ public final class JoinPackets {
 
                 if (editorWorldType == EditorWorldType.EditorProject) {
                     final PacketWrapper disconnect = PacketWrapper.create(ClientboundConfigurationPackets26_3.DISCONNECT, wrapper.user());
-                    PacketFactory.writeJavaDisconnect(wrapper, resourcePackStorage.getTexts().get("disconnectionScreen.editor.mismatchEditorWorld"));
+                    PacketFactory.writeJavaDisconnect(disconnect, resourcePackStorage.getTexts().get("disconnectionScreen.editor.mismatchEditorWorld"));
                     disconnect.send(BedrockProtocol.class);
                     return;
                 }
@@ -389,7 +395,8 @@ public final class JoinPackets {
 
                 wrapper.user().put(new JoinGameStorage(levelName, difficulty, rainLevel, lightningLevel, currentTime, chunkTickRange));
                 wrapper.user().put(new GameRulesStorage(wrapper.user(), gameRules));
-                wrapper.user().put(new BlockStateRewriter(blockProperties, hashedRuntimeBlockIds));
+                final BlockStateRewriter blocks = new BlockStateRewriter(blockProperties, hashedRuntimeBlockIds);
+                wrapper.user().put(blocks);
                 wrapper.user().put(new ItemRewriter(wrapper.user(), new ItemEntry[0]));
                 wrapper.user().put(new ChunkTracker(wrapper.user(), dimension));
                 final EntityTracker entityTracker = new EntityTracker(wrapper.user());
@@ -408,13 +415,14 @@ public final class JoinPackets {
                     updateEnabledFeatures.send(BedrockProtocol.class);
                 }
 
-                handleJavaClientGameJoin(wrapper.user());
-
-                final PacketWrapper requestChunkRadius = PacketWrapper.create(ServerboundBedrockPackets.REQUEST_CHUNK_RADIUS, wrapper.user());
-                requestChunkRadius.write(BedrockTypes.VAR_INT, wrapper.user().get(ClientSettingsStorage.class).viewDistance()); // radius
-                requestChunkRadius.write(Types.BYTE, ProtocolConstants.BEDROCK_REQUEST_CHUNK_RADIUS_MAX_RADIUS); // max radius
-                requestChunkRadius.sendToServer(BedrockProtocol.class);
-                PacketFactory.sendBedrockLoadingScreen(wrapper.user(), ServerboundLoadingScreenPacketType.StartLoadingScreen, null);
+                final UserConnection user = wrapper.user();
+                ResourcePackPackets.prepareServerBlockPack(user, resourcePackStorage, blockProperties, blocks);
+                handleJavaClientGameJoin(user);
+                user.get(ChunkRadiusNegotiation.class).start(user.get(ClientSettingsStorage.class).viewDistance());
+                PacketFactory.sendBedrockLoadingScreen(user, ServerboundLoadingScreenPacketType.StartLoadingScreen, null);
+                if (user.getProtocolInfo().getClientState() == State.PLAY) {
+                    ResourcePackPackets.sendPendingServerBlockPack(user);
+                }
             }, State.PLAY, (PacketHandler) PacketWrapper::cancel // Bedrock client ignores multiple start game packets
         );
         protocol.registerClientboundTransition(ClientboundBedrockPackets.BIOME_DEFINITION_LIST,
@@ -625,6 +633,26 @@ public final class JoinPackets {
         playerInfoUpdate.write(Types.PROFILE_PROPERTY_ARRAY, new GameProfile.Property[0]); // properties
         playerInfoUpdate.write(Types.VAR_INT, clientPlayer.javaGameMode().ordinal()); // game mode
         playerInfoUpdate.send(BedrockProtocol.class);
+
+        final PlayerListStorage playerListStorage = user.get(PlayerListStorage.class);
+        final List<GameProfile> pendingProfiles = playerListStorage.drainPendingProfiles();
+        if (!pendingProfiles.isEmpty()) {
+            final PacketWrapper pendingInfoPacket = PacketWrapper.create(ClientboundPackets26_3.PLAYER_INFO_UPDATE, user);
+            pendingInfoPacket.write(Types.PROFILE_ACTIONS_ENUM1_21_4, BitSets.create(8, PlayerInfoUpdateAction.ADD_PLAYER, PlayerInfoUpdateAction.UPDATE_GAME_MODE, PlayerInfoUpdateAction.UPDATE_LISTED, PlayerInfoUpdateAction.UPDATE_DISPLAY_NAME)); // actions
+            pendingInfoPacket.write(Types.VAR_INT, pendingProfiles.size()); // length
+            final List<String> names = new ArrayList<>(pendingProfiles.size());
+            for (GameProfile profile : pendingProfiles) {
+                pendingInfoPacket.write(Types.UUID, profile.id()); // uuid
+                pendingInfoPacket.write(Types.STRING, StringUtil.encodeUuid(profile.id())); // username
+                pendingInfoPacket.write(Types.PROFILE_PROPERTY_ARRAY, profile.properties()); // properties
+                pendingInfoPacket.write(Types.VAR_INT, playerListStorage.getJavaGameMode(profile.id(), gameSession.getLevelGameType()).ordinal()); // game mode
+                pendingInfoPacket.write(Types.BOOLEAN, true); // listed
+                pendingInfoPacket.write(Types.OPTIONAL_TAG, TextUtil.stringToNbt(profile.name())); // display name
+                names.add(profile.name());
+            }
+            pendingInfoPacket.send(BedrockProtocol.class);
+            PacketFactory.sendJavaCustomChatCompletions(user, CustomChatCompletionsAction.ADD, names.toArray(new String[0]));
+        }
 
         if (joinGameStorage.rainLevel() > 0F || joinGameStorage.lightningLevel() > 0F) {
             PacketFactory.sendJavaGameEvent(user, GameEventType.START_RAINING, 0F);

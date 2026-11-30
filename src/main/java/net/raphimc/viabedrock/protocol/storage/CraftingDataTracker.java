@@ -37,13 +37,26 @@ import net.raphimc.viabedrock.protocol.model.recipe.SmithingRecipe;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class CraftingDataTracker extends StoredObject {
 
+    public static final int UNLOCKED_TYPE_EMPTY = 0;
+    public static final int UNLOCKED_TYPE_INITIALLY_UNLOCKED = 1;
+    public static final int UNLOCKED_TYPE_NEWLY_UNLOCKED = 2;
+    public static final int UNLOCKED_TYPE_REMOVE_UNLOCKED = 3;
+    public static final int UNLOCKED_TYPE_REMOVE_ALL_UNLOCKED = 4;
+
     private List<CraftingDataStorage> craftingDataList = new ArrayList<>();
+    private final Map<Integer, CraftingDataStorage> recipesByNetworkId = new LinkedHashMap<>();
+    private final Map<String, List<CraftingDataStorage>> recipesByUniqueId = new LinkedHashMap<>();
+    private final Set<String> unlockedRecipeIds = new LinkedHashSet<>();
+    private boolean unlockedRecipesRestricted;
 
     public CraftingDataTracker(final UserConnection user) {
         super(user);
@@ -51,6 +64,10 @@ public class CraftingDataTracker extends StoredObject {
 
     public List<CraftingDataStorage> getCraftingDataList() {
         return this.craftingDataList;
+    }
+
+    public CraftingDataStorage getRecipeByNetworkId(final int networkId) {
+        return this.recipesByNetworkId.get(networkId);
     }
 
     public void updateCraftingDataList(final List<CraftingDataStorage> recipes, final boolean clear) {
@@ -64,6 +81,73 @@ public class CraftingDataTracker extends StoredObject {
             byId.put(recipe.networkId(), recipe);
         }
         this.craftingDataList = List.copyOf(byId.values());
+        this.recipesByNetworkId.clear();
+        this.recipesByNetworkId.putAll(byId);
+        this.recipesByUniqueId.clear();
+        for (CraftingDataStorage entry : this.craftingDataList) {
+            if (entry.recipe() != null && entry.recipe().getUniqueId() != null) {
+                this.recipesByUniqueId.computeIfAbsent(entry.recipe().getUniqueId(), ignored -> new ArrayList<>()).add(entry);
+            }
+        }
+    }
+
+    public void handleUnlockedRecipes(final UserConnection user, final int unlockType, final String[] recipeIds) {
+        switch (unlockType) {
+            case UNLOCKED_TYPE_EMPTY -> {
+                this.unlockedRecipesRestricted = false;
+                this.unlockedRecipeIds.clear();
+                this.sendJavaRecipeBook(user);
+            }
+            case UNLOCKED_TYPE_INITIALLY_UNLOCKED -> {
+                this.unlockedRecipesRestricted = true;
+                this.unlockedRecipeIds.clear();
+                for (String recipeId : recipeIds) {
+                    this.unlockedRecipeIds.add(recipeId);
+                }
+                this.sendJavaRecipeBook(user);
+            }
+            case UNLOCKED_TYPE_NEWLY_UNLOCKED -> {
+                this.unlockedRecipesRestricted = true;
+                final List<CraftingDataStorage> added = new ArrayList<>();
+                for (String recipeId : recipeIds) {
+                    if (this.unlockedRecipeIds.add(recipeId)) {
+                        final List<CraftingDataStorage> matches = this.recipesByUniqueId.get(recipeId);
+                        if (matches != null) {
+                            for (CraftingDataStorage entry : matches) {
+                                if (entry.recipe() != null && entry.recipe().isRecipeBookDisplayable()) {
+                                    added.add(entry);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!added.isEmpty()) {
+                    this.sendJavaRecipeBookEntries(user, added, (byte) 0x03, false);
+                }
+            }
+            case UNLOCKED_TYPE_REMOVE_UNLOCKED -> {
+                final List<Integer> removedIds = new ArrayList<>();
+                for (String recipeId : recipeIds) {
+                    if (this.unlockedRecipeIds.remove(recipeId)) {
+                        final List<CraftingDataStorage> matches = this.recipesByUniqueId.get(recipeId);
+                        if (matches != null) {
+                            for (CraftingDataStorage entry : matches) {
+                                removedIds.add(entry.networkId());
+                            }
+                        }
+                    }
+                }
+                if (!removedIds.isEmpty()) {
+                    this.sendJavaRecipeBookRemove(user, removedIds);
+                }
+            }
+            case UNLOCKED_TYPE_REMOVE_ALL_UNLOCKED -> {
+                this.unlockedRecipesRestricted = true;
+                this.unlockedRecipeIds.clear();
+                this.sendJavaRecipeBookEntries(user, List.of(), (byte) 0x00, true);
+            }
+            default -> ViaBedrock.getPlatform().getLogger().warning("Unknown UnlockedRecipes type: " + unlockType);
+        }
     }
 
     public CraftingDataStorage getRecipeData(final Container container, final String tag) {
@@ -74,7 +158,7 @@ public class CraftingDataTracker extends StoredObject {
             }
 
             switch (craftingData.type()) {
-                case SHAPELESS -> {
+                case SHAPELESS, USER_DATA_SHAPELESS -> {
                     if (this.matchShapelessRecipe(container, (ShapelessRecipe) craftingData.recipe(), gridSize)) {
                         return craftingData;
                     }
@@ -84,11 +168,7 @@ public class CraftingDataTracker extends StoredObject {
                         return craftingData;
                     }
                 }
-                case USER_DATA_SHAPELESS -> {
-                    // TODO: Not supported yet
-                }
                 case SMITHING_TRIM, SMITHING_TRANSFORM -> {
-                    // TODO: Hard coded slots for Smithing Container
                     final SmithingRecipe smithingRecipe = (SmithingRecipe) craftingData.recipe();
                     if (smithingRecipe.getTemplate().matchesItem(this.user(), container.getItem(53))
                             && smithingRecipe.getBaseIngredient().matchesItem(this.user(), container.getItem(51))
@@ -117,10 +197,15 @@ public class CraftingDataTracker extends StoredObject {
     private boolean matchShapedRecipe(final Container container, final ShapedRecipe recipe, final int gridSize) {
         final int height = recipe.getPattern().length;
         final int width = recipe.getPattern()[0].length;
+        if (height > gridSize || width > gridSize) {
+            return false;
+        }
 
         for (int startY = 0; startY <= gridSize - height; startY++) {
             for (int startX = 0; startX <= gridSize - width; startX++) {
-                if (this.checkPattern(container, recipe, startX, startY, gridSize) && this.noExtraItemsOutsidePattern(container, startX, startY, width, height, gridSize)) {
+                if ((this.checkPattern(container, recipe, startX, startY, gridSize, false)
+                    || (width > 1 && this.checkPattern(container, recipe, startX, startY, gridSize, true)))
+                    && this.noExtraItemsOutsidePattern(container, startX, startY, width, height, gridSize)) {
                     return true;
                 }
             }
@@ -153,13 +238,14 @@ public class CraftingDataTracker extends StoredObject {
         return true;
     }
 
-    private boolean checkPattern(final Container container, final ShapedRecipe recipe, final int startX, final int startY, final int gridSize) {
+    private boolean checkPattern(final Container container, final ShapedRecipe recipe, final int startX, final int startY, final int gridSize, final boolean mirrored) {
         final int height = recipe.getPattern().length;
         final int width = recipe.getPattern()[0].length;
 
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
-                final ItemDescriptor descriptor = recipe.getPattern()[y][x];
+                final int patternX = mirrored ? (width - 1 - x) : x;
+                final ItemDescriptor descriptor = recipe.getPattern()[y][patternX];
                 final BedrockItem item = container.getItem(container.bedrockSlot((startY + y) * gridSize + (startX + x) + 1));
                 if (!descriptor.matchesItem(this.user(), item)) {
                     return false;
@@ -193,11 +279,9 @@ public class CraftingDataTracker extends StoredObject {
                 continue;
             }
             final ItemDescriptor ingredient = recipe.getIngredients().get(0);
-            final Integer bedrockId = ingredient instanceof ItemDescriptor.DeferredDescriptor named ? named.resolveItemId(user)
-                : ingredient instanceof ItemDescriptor.DefaultDescriptor numeric ? numeric.itemId() : null;
-            if (bedrockId != null) {
-                final int javaId = itemRewriter.javaItem(new BedrockItem(bedrockId)).identifier();
-                displays.add(new StonecuttingDisplay(javaId, itemRewriter.javaItem(recipe.getResults().get(0))));
+            final int[] javaIds = ingredient.resolveJavaItemIds(user);
+            if (javaIds.length > 0) {
+                displays.add(new StonecuttingDisplay(javaIds[0], itemRewriter.javaItem(recipe.getResults().get(0))));
             }
         }
         final PacketWrapper packet = PacketWrapper.create(ClientboundPackets26_3.UPDATE_RECIPES, user);
@@ -215,22 +299,74 @@ public class CraftingDataTracker extends StoredObject {
 
     public void sendJavaRecipeBook(final UserConnection user) {
         if (this.craftingDataList.isEmpty()) {
-            ViaBedrock.getPlatform().getLogger().warning("No crafting data available to send Java recipe book.");
             return;
         }
-
-        final PacketWrapper packet = PacketWrapper.create(ClientboundPackets26_3.RECIPE_BOOK_ADD, user);
-        packet.write(Types.VAR_INT, this.craftingDataList.size()); // Number of recipes
-        for (CraftingDataStorage craftingData : this.craftingDataList) {
-            packet.write(Types.VAR_INT, craftingData.networkId()); // Recipe ID
-            craftingData.recipe().writeJavaRecipeData(packet, user);
-            packet.write(Types.OPTIONAL_VAR_INT, craftingData.networkId()); //TODO: Group Id
-            packet.write(Types.VAR_INT, 1); // TODO: Category ID
-            packet.write(Types.BOOLEAN, false); // Optional Ingredients list
-            packet.write(Types.BYTE, (byte) 0x00); // Recipe Flags (0x01: show notification; 0x02: highlight as new)
+        final List<CraftingDataStorage> entries = new ArrayList<>();
+        final Set<Integer> seenIds = new HashSet<>();
+        for (CraftingDataStorage entry : this.craftingDataList) {
+            if (entry.recipe() == null || !entry.recipe().isRecipeBookDisplayable()) {
+                continue;
+            }
+            if (this.unlockedRecipesRestricted && !this.unlockedRecipeIds.contains(entry.recipe().getUniqueId())) {
+                continue;
+            }
+            if (seenIds.add(entry.networkId())) {
+                entries.add(entry);
+            }
         }
-        packet.write(Types.BOOLEAN, false); //  Replace or Add
+        this.sendJavaRecipeBookEntries(user, entries, (byte) 0x00, true);
+    }
+
+    private void sendJavaRecipeBookEntries(final UserConnection user, final List<CraftingDataStorage> entries, final byte flags, final boolean replace) {
+        final PacketWrapper packet = PacketWrapper.create(ClientboundPackets26_3.RECIPE_BOOK_ADD, user);
+        packet.write(Types.VAR_INT, entries.size());
+        for (CraftingDataStorage craftingData : entries) {
+            packet.write(Types.VAR_INT, craftingData.networkId()); // RecipeDisplayId
+            craftingData.recipe().writeJavaRecipeData(packet, user); // RecipeDisplay
+            packet.write(Types.OPTIONAL_VAR_INT, null); // OptionalInt group
+            packet.write(Types.VAR_INT, craftingData.recipe().getJavaRecipeBookCategory()); // RecipeBookCategory
+            this.writeCraftingRequirements(packet, user, craftingData.recipe().getRecipeIngredients());
+            packet.write(Types.BYTE, flags); // flags (0x01 notification, 0x02 highlight)
+        }
+        packet.write(Types.BOOLEAN, replace);
         packet.send(BedrockProtocol.class);
+    }
+
+    private void sendJavaRecipeBookRemove(final UserConnection user, final List<Integer> recipeIds) {
+        final PacketWrapper packet = PacketWrapper.create(ClientboundPackets26_3.RECIPE_BOOK_REMOVE, user);
+        packet.write(Types.VAR_INT, recipeIds.size());
+        for (int recipeId : recipeIds) {
+            packet.write(Types.VAR_INT, recipeId);
+        }
+        packet.send(BedrockProtocol.class);
+    }
+
+    private void writeCraftingRequirements(final PacketWrapper packet, final UserConnection user, final List<ItemDescriptor> ingredients) {
+        if (ingredients.isEmpty()) {
+            packet.write(Types.BOOLEAN, false);
+            return;
+        }
+        final List<int[]> resolved = new ArrayList<>(ingredients.size());
+        for (ItemDescriptor ingredient : ingredients) {
+            final int[] ids = ingredient.resolveJavaItemIds(user);
+            if (ids.length == 0) {
+                packet.write(Types.BOOLEAN, false);
+                return;
+            }
+            resolved.add(ids);
+        }
+        packet.write(Types.BOOLEAN, true);
+        packet.write(Types.VAR_INT, resolved.size());
+        for (int[] ids : resolved) {
+            packet.write(Types.VAR_INT, ids.length + 1); // direct HolderSet<Item>
+            for (int id : ids) {
+                packet.write(Types.VAR_INT, id);
+            }
+        }
+    }
+
+    public boolean isUnlocked(final String uniqueId) {
+        return !this.unlockedRecipesRestricted || this.unlockedRecipeIds.contains(uniqueId);
     }
 
     private record StonecuttingDisplay(int ingredient, Item result) {

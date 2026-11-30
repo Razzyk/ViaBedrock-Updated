@@ -20,6 +20,7 @@ package net.raphimc.viabedrock.protocol.model.recipe;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 
+import java.util.List;
 import java.util.UUID;
 
 public abstract class Recipe {
@@ -50,6 +51,18 @@ public abstract class Recipe {
 
     public int getPriority() {
         return this.priority;
+    }
+
+    public boolean isRecipeBookDisplayable() {
+        return false;
+    }
+
+    public int getJavaRecipeBookCategory() {
+        return 3; // crafting_misc
+    }
+
+    public List<ItemDescriptor> getRecipeIngredients() {
+        return List.of();
     }
 
     public abstract void writeJavaRecipeData(final PacketWrapper packet, final UserConnection user);

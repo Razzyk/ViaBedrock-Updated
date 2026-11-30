@@ -21,30 +21,57 @@ import com.viaversion.nbt.tag.*;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.data.StructuredData;
 import com.viaversion.viaversion.api.minecraft.data.StructuredDataKey;
+import com.viaversion.viaversion.api.minecraft.Holder;
 import com.viaversion.viaversion.api.minecraft.item.Item;
+import com.viaversion.viaversion.api.minecraft.item.data.DyedColor;
 import com.viaversion.viaversion.api.minecraft.item.data.Enchantments;
+import com.viaversion.viaversion.api.minecraft.item.data.trim.ArmorTrim26_3;
+import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.util.RegistryUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.Enchant_Type;
+import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
-import net.raphimc.viabedrock.protocol.storage.MapTracker;
+import net.raphimc.viabedrock.protocol.storage.TrimDataStorage;
 
+import java.util.Set;
 import java.util.logging.Level;
 
 public final class ItemDataRewriter {
 
+    private static final Set<String> DYED_LEATHER_ARMOR_ITEMS = Set.of(
+        "minecraft:leather_helmet",
+        "minecraft:leather_chestplate",
+        "minecraft:leather_leggings",
+        "minecraft:leather_boots"
+    );
+
     // BedrockTag can be null
-    public static void handleItem(final UserConnection user, final BedrockItem bedrockItem, final CompoundTag bedrockTag, final Item javaItem) {
+    public static void handleItem(final UserConnection user, final BedrockItem bedrockItem, final String identifier, final CompoundTag bedrockTag, final Item javaItem) {
 
         if (bedrockTag != null) {
+            if (bedrockTag.get("Trim") instanceof CompoundTag trim
+                && trim.get("Pattern") instanceof StringTag pattern && trim.get("Material") instanceof StringTag material) {
+                final TrimDataStorage trimData = user.get(TrimDataStorage.class);
+                final String materialKey = Key.namespaced(material.getValue());
+                final String patternKey = Key.namespaced(pattern.getValue());
+                if (trimData == null || trimData.contains(materialKey, patternKey)) {
+                    final CompoundTag registries = BedrockProtocol.MAPPINGS.getJavaRegistries();
+                    final int materialId = RegistryUtil.getRegistryIndex(registries.getCompoundTag(RegistryKeys.TRIM_MATERIAL), materialKey);
+                    final int patternId = RegistryUtil.getRegistryIndex(registries.getCompoundTag(RegistryKeys.TRIM_PATTERN), patternKey);
+                    if (materialId >= 0 && patternId >= 0) {
+                        javaItem.dataContainer().set(StructuredDataKey.TRIM26_3, new ArmorTrim26_3(Holder.of(materialId), Holder.of(patternId)));
+                    }
+                }
+            }
 
             if (bedrockTag.get("Damage") instanceof NumberTag durability) {
                 javaItem.dataContainer().set(StructuredDataKey.DAMAGE, durability.asInt());
             }
 
-            if (bedrockTag.get("map_uuid") instanceof NumberTag uuidTag) {
-                javaItem.dataContainer().set(StructuredDataKey.MAP_ID, user.get(MapTracker.class).getJavaId(uuidTag.asLong()));
+            if (DYED_LEATHER_ARMOR_ITEMS.contains(identifier) && bedrockTag.get("customColor") instanceof IntTag color) {
+                javaItem.dataContainer().set(StructuredDataKey.DYED_COLOR1_21_5, new DyedColor(color.asInt() & 0xFFFFFF));
             }
 
             if (bedrockTag.get("display") instanceof CompoundTag displayTag) {

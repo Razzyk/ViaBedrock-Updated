@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.api.model.container.block;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
+import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
 
 import net.raphimc.viabedrock.api.model.container.Container;
@@ -36,11 +37,20 @@ public class BrewingStandContainer extends Container {
     @Override
     public FullContainerName getFullContainerName(final int slot) {
         return switch (slot) {
-            case 0 -> new FullContainerName(ContainerEnumName.BrewingStandFuelContainer, null);
+            case 0 -> new FullContainerName(ContainerEnumName.BrewingStandInputContainer, null);
             case 1, 2, 3 -> new FullContainerName(ContainerEnumName.BrewingStandResultContainer, null);
-            case 4 -> new FullContainerName(ContainerEnumName.BrewingStandInputContainer, null);
+            case 4 -> new FullContainerName(ContainerEnumName.BrewingStandFuelContainer, null);
             default -> throw new IllegalArgumentException("Invalid slot for Brewing Container: " + slot);
         };
+    }
+
+    @Override
+    public Item[] getJavaItems() {
+        final Item[] javaItems = new Item[this.size()];
+        for (int slot = 0; slot < this.size(); slot++) {
+            javaItems[this.javaSlot(slot)] = this.getJavaItem(slot);
+        }
+        return javaItems;
     }
 
     @Override

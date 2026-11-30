@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.protocol.storage;
 
 import com.viaversion.viaversion.api.connection.StorableObject;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
+import net.raphimc.viabedrock.api.resourcepack.ResourcePackStack;
 import net.raphimc.viabedrock.api.resourcepack.definition.*;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 
@@ -32,6 +33,7 @@ public class ResourcePackStorage implements StorableObject {
 
     private boolean loadedOnJavaClient;
     private final Map<String, Object> converterData = new ConcurrentHashMap<>();
+    private final Map<String, String> convertedSounds = new ConcurrentHashMap<>();
 
     private final TextDefinitions texts;
     private final BlockDefinitions blocks;
@@ -42,18 +44,20 @@ public class ResourcePackStorage implements StorableObject {
     private final ParticleDefinitions particles;
     private final EntityDefinitions entities;
     private final ModelDefinitions models;
+    private final AnimationDefinitions animations;
     private final FogDefinitions fogs;
     private final BiomeDefinitions biomes;
     private final RenderControllerDefinitions renderControllers;
 
     public ResourcePackStorage(final List<ResourcePack> resourcePacksTopToBottom) {
+        final List<ResourcePack> orderedTopToBottom = ResourcePackStack.orderTopToBottom(resourcePacksTopToBottom);
         if (BedrockProtocol.MAPPINGS.getBedrockVanillaResourcePacks() != null) { // null if ran from ResourcePackConverterTest
             this.packStackBottomToTop.addAll(BedrockProtocol.MAPPINGS.getBedrockVanillaResourcePacks());
         }
-        for (int i = resourcePacksTopToBottom.size() - 1; i >= 0; i--) {
-            this.packStackBottomToTop.add(resourcePacksTopToBottom.get(i));
+        for (int i = orderedTopToBottom.size() - 1; i >= 0; i--) {
+            this.packStackBottomToTop.add(orderedTopToBottom.get(i));
         }
-        this.packStackTopToBottom.addAll(resourcePacksTopToBottom);
+        this.packStackTopToBottom.addAll(orderedTopToBottom);
         if (BedrockProtocol.MAPPINGS.getBedrockVanillaResourcePacks() != null) { // null if ran from ResourcePackConverterTest
             for (int i = BedrockProtocol.MAPPINGS.getBedrockVanillaResourcePacks().size() - 1; i >= 0; i--) {
                 this.packStackTopToBottom.add(BedrockProtocol.MAPPINGS.getBedrockVanillaResourcePacks().get(i));
@@ -69,6 +73,7 @@ public class ResourcePackStorage implements StorableObject {
         this.particles = new ParticleDefinitions(this);
         this.entities = new EntityDefinitions(this);
         this.models = new ModelDefinitions(this);
+        this.animations = new AnimationDefinitions(this);
         this.fogs = new FogDefinitions(this);
         this.biomes = new BiomeDefinitions(this);
         this.renderControllers = new RenderControllerDefinitions(this);
@@ -92,6 +97,10 @@ public class ResourcePackStorage implements StorableObject {
 
     public Map<String, Object> getConverterData() {
         return this.converterData;
+    }
+
+    public Map<String, String> getConvertedSounds() {
+        return this.convertedSounds;
     }
 
     public TextDefinitions getTexts() {
@@ -128,6 +137,10 @@ public class ResourcePackStorage implements StorableObject {
 
     public ModelDefinitions getModels() {
         return this.models;
+    }
+
+    public AnimationDefinitions getAnimations() {
+        return this.animations;
     }
 
     public FogDefinitions getFogs() {

@@ -37,6 +37,7 @@ import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestInfo;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestSlotInfo;
 import net.raphimc.viabedrock.protocol.model.recipe.EnchantData;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryRequestStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryRequestTracker;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
@@ -88,14 +89,22 @@ public class EnchantmentContainer extends Container {
 
     @Override
     public boolean handleButtonClick(final int button) {
-        if (button < 0 || button > 2 || button >= this.data.size()) {
+        if (!this.user.get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
+            return false;
+        }
+        if (button < 0 || button > 2 || button >= this.data.size() || this.getItem(14).isEmpty()) {
             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received invalid enchantment option button click: " + button);
             return false;
         }
 
-        final InventoryTracker inventoryTracker = user.get(InventoryTracker.class);
-        final InventoryRequestTracker inventoryRequestTracker = user.get(InventoryRequestTracker.class);
-        final EntityTracker entityTracker = user.get(EntityTracker.class);
+        final InventoryTracker inventoryTracker = this.user.get(InventoryTracker.class);
+        final InventoryRequestTracker inventoryRequestTracker = this.user.get(InventoryRequestTracker.class);
+        final EntityTracker entityTracker = this.user.get(EntityTracker.class);
+        final boolean consumesMaterial = entityTracker.getClientPlayer().gameType() == GameType.Survival
+            || entityTracker.getClientPlayer().gameType() == GameType.Adventure;
+        if (consumesMaterial && this.getItem(15).amount() < button + 1) {
+            return false;
+        }
 
         final List<Container> prevContainers = new ArrayList<>();
         final Container prevCursorContainer = inventoryTracker.getHudContainer().copy();
@@ -108,23 +117,23 @@ public class EnchantmentContainer extends Container {
 
         final ItemStackRequestAction craftAction = new ItemStackRequestAction.CraftRecipeAction(this.data.get(button).netId(), 1);
         final ItemStackRequestAction consumeAction = new ItemStackRequestAction.ConsumeAction(1, new ItemStackRequestSlotInfo(
-                this.getFullContainerName(14), (byte) 14, this.getItem(14).netId()
+                this.getFullContainerName(14), (byte) 14, this.getItem(14).netIdOrZero()
         ));
         final ItemStackRequestAction placeAction = new ItemStackRequestAction.PlaceAction(1,
                 new ItemStackRequestSlotInfo(
                         new FullContainerName(ContainerEnumName.CreatedOutputContainer, null), (byte) 50, reqId
                 ),
                 new ItemStackRequestSlotInfo(
-                        this.getFullContainerName(14), (byte) 14, reqId
+                        this.getFullContainerName(14), (byte) 14, 0
                 )
         );
         actions.add(craftAction);
         actions.add(consumeAction);
         actions.add(placeAction);
 
-        if (entityTracker.getClientPlayer().gameType() == GameType.Survival || entityTracker.getClientPlayer().gameType() == GameType.Adventure) {
+        if (consumesMaterial) {
             final ItemStackRequestAction consumeAction2 = new ItemStackRequestAction.ConsumeAction(button + 1, new ItemStackRequestSlotInfo(
-                    this.getFullContainerName(15), (byte) 15, this.getItem(15).netId()
+                    this.getFullContainerName(15), (byte) 15, this.getItem(15).netIdOrZero()
             ));
             actions.add(consumeAction2);
 
@@ -138,8 +147,8 @@ public class EnchantmentContainer extends Container {
                 TextProcessingEventOrigin.unknown
         );
 
-        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, 0, prevCursorContainer, prevContainers)); // Store the request to track it later
-        PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[] {request});
+        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, 0, prevCursorContainer, prevContainers));
+        PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user, new ItemStackRequestInfo[] {request});
 
         return true;
     }
@@ -147,29 +156,34 @@ public class EnchantmentContainer extends Container {
     public void setEnchantData(final List<EnchantData> data) {
         this.data = data;
 
-        // Send to java client
-        for (int i = 0; i < Math.min(this.data.size(), 3); i++) {
+        for (int i = 0; i < 3; i++) {
+            if (i >= this.data.size()) {
+                PacketFactory.sendJavaContainerProperties(this.user, this, (short) i, (short) 0);
+                PacketFactory.sendJavaContainerProperties(this.user, this, (short) (i + 4), (short) -1);
+                PacketFactory.sendJavaContainerProperties(this.user, this, (short) (i + 7), (short) -1);
+                continue;
+            }
             final EnchantData d = this.data.get(i);
             PacketFactory.sendJavaContainerProperties(this.user, this, (short) i, (short) d.cost());
 
             final String javaEnchant = BedrockProtocol.MAPPINGS.getBedrockToJavaEnchantments().get(d.type());
-            // Update the java item with the enchantment
             if (javaEnchant != null) {
                 final CompoundTag enchantmentsRegistry = (CompoundTag) BedrockProtocol.MAPPINGS.getJavaRegistries().get("minecraft:enchantment");
                 final CompoundTag enchantmentEntry = (CompoundTag) enchantmentsRegistry.get(javaEnchant);
                 if (enchantmentEntry == null) {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Enchantment entry is null for enchantment " + javaEnchant);
+                    PacketFactory.sendJavaContainerProperties(this.user, this, (short) (i + 4), (short) -1);
                 } else {
                     final int javaId = RegistryUtil.getRegistryIndex(enchantmentsRegistry, enchantmentEntry);
                     PacketFactory.sendJavaContainerProperties(this.user, this, (short) (i + 4), (short) javaId);
                 }
             } else {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Unknown enchantment with id " + d.type() + " and level " + d.level());
+                PacketFactory.sendJavaContainerProperties(this.user, this, (short) (i + 4), (short) -1);
             }
 
             PacketFactory.sendJavaContainerProperties(this.user, this, (short) (i + 7), (short) d.level());
         }
-
     }
 
 }

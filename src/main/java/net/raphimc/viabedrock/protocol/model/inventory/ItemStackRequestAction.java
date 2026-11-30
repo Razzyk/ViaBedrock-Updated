@@ -18,6 +18,7 @@
 package net.raphimc.viabedrock.protocol.model.inventory;
 
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackRequestActionType;
+import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.ItemEntry;
 
 import java.util.List;
@@ -119,13 +120,11 @@ public interface ItemStackRequestAction {
         }
     }
 
-    /**
-     * CraftResultsDeprecatedStackRequestAction is an additional, deprecated packet sent by the client after
-     * crafting. It holds the final results and the amount of times the recipe was crafted. It shouldn't be used.
-     * This action is also sent when an item is enchanted. Enchanting should be treated mostly the same way as
-     * crafting, where the old item is consumed.
-     */
-    record CraftResultsDeprecatedAction(List<ItemEntry> resultItems, int timesCrafted) implements ItemStackRequestAction {
+    record CraftResultItem(String identifier, BedrockItem item) {
+    }
+
+    /** Supplies the named output stack descriptors after a manual CraftRecipe action. */
+    record CraftResultsDeprecatedAction(List<CraftResultItem> resultItems, int timesCrafted) implements ItemStackRequestAction {
         @Override
         public ItemStackRequestActionType getType() {
             return ItemStackRequestActionType.CraftResults;

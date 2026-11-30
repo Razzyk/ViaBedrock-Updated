@@ -36,6 +36,7 @@ import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.api.util.TextUtil;
+import net.raphimc.viabedrock.api.util.BedrockUiText;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
@@ -115,7 +116,7 @@ public final class ChatPackets {
                                     message = BedrockTranslator.translate("chat.type.text", translator, new String[]{sourceName, BedrockTranslator.translate("§7§o%commands.message.display.incoming", translator, new String[]{sourceName, message})}, TranslatorOptions.SKIP_ARGS_TRANSLATION);
                                 }
 
-                                wrapper.write(Types.TAG, TextUtil.stringToNbt(message));
+                                wrapper.write(Types.TAG, TextUtil.stringToNbt(BedrockUiText.chatCard(message)));
                                 wrapper.write(Types.BOOLEAN, false); // overlay
                             }
                             case textObjectWhisper, textObject, textObjectAnnouncement -> {
@@ -131,7 +132,7 @@ public final class ChatPackets {
                                     message = BedrockTranslator.translate(message, translator, new Object[0]);
                                 }
 
-                                wrapper.write(Types.TAG, TextUtil.stringToNbt(message)); // message
+                                wrapper.write(Types.TAG, TextUtil.stringToNbt(BedrockUiText.chatCard(message))); // message
                                 wrapper.write(Types.BOOLEAN, false); // overlay
                             }
                             case raw, systemMessage, tip -> {
@@ -140,7 +141,7 @@ public final class ChatPackets {
                                     message = BedrockTranslator.translate(message, translator, new Object[0]);
                                 }
 
-                                wrapper.write(Types.TAG, TextUtil.stringToNbt(message)); // message
+                                wrapper.write(Types.TAG, TextUtil.stringToNbt(BedrockUiText.chatCard(message))); // message
                                 wrapper.write(Types.BOOLEAN, type == TextPacketType.tip); // overlay
                             }
                             case translate, popup, jukeboxPopup -> {
@@ -150,7 +151,7 @@ public final class ChatPackets {
                                     message = BedrockTranslator.translate(message, translator, parameters);
                                 }
 
-                                wrapper.write(Types.TAG, TextUtil.stringToNbt(message)); // message
+                                wrapper.write(Types.TAG, TextUtil.stringToNbt(BedrockUiText.chatCard(message))); // message
                                 wrapper.write(Types.BOOLEAN, type == TextPacketType.popup || type == TextPacketType.jukeboxPopup); // overlay
                             }
                             default -> throw new IllegalStateException("Unhandled TextPacketType: " + type);

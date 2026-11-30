@@ -21,12 +21,15 @@ import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
+import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.util.Key;
 
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 public interface ItemDescriptor {
@@ -45,8 +48,36 @@ public interface ItemDescriptor {
         return auxValue == -1 || auxValue == Short.MAX_VALUE || auxValue == item.data() || auxValue == item.auxValue();
     }
 
+    static void writeJavaItemSlotDisplay(final PacketWrapper packet, final UserConnection user, final BedrockItem item) {
+        if (item == null || item.isEmpty()) {
+            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+            return;
+        }
+        final Item javaItem = user.get(ItemRewriter.class).javaItem(item);
+        if (javaItem == null || javaItem.isEmpty()) {
+            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+            return;
+        }
+        packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item_stack"));
+        packet.write(VersionedTypes.V26_3.itemTemplate, javaItem);
+    }
+
+    static void writeJavaNamedItemSlotDisplay(final PacketWrapper packet, final String javaIdentifier) {
+        final Integer itemId = BedrockProtocol.MAPPINGS.getJavaItems().get(javaIdentifier);
+        if (itemId == null) {
+            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+            return;
+        }
+        packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item"));
+        packet.write(Types.VAR_INT, itemId);
+    }
+
+    default int[] resolveJavaItemIds(final UserConnection user) {
+        return new int[0];
+    }
+
     default void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
-        throw new UnsupportedOperationException("Not implemented for " + this.getType());
+        packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
     }
 
     record ComplexAliasDescriptor(String name, int amount) implements ItemDescriptor {
@@ -62,20 +93,43 @@ public interface ItemDescriptor {
 
         @Override
         public boolean matchesItem(final UserConnection user, final BedrockItem item) {
-            // TODO
-            return false;
+            final Integer itemId = this.resolveItemId(user);
+            return itemId != null && !item.isEmpty() && item.identifier() == itemId && item.amount() >= this.amount;
+        }
+
+        @Override
+        public int[] resolveJavaItemIds(final UserConnection user) {
+            final Integer itemId = this.resolveItemId(user);
+            if (itemId == null) {
+                return new int[0];
+            }
+            final Item javaItem = user.get(ItemRewriter.class).javaItem(new BedrockItem(itemId));
+            return javaItem == null || javaItem.isEmpty() ? new int[0] : new int[] {javaItem.identifier()};
         }
 
         @Override
         public void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
-            //TODO
-            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty")); // Slot Display Type
+            final int[] ids = this.resolveJavaItemIds(user);
+            if (ids.length == 0) {
+                packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+                return;
+            }
+            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item"));
+            packet.write(Types.VAR_INT, ids[0]);
+        }
+
+        private Integer resolveItemId(final UserConnection user) {
+            if (this.name == null || this.name.isEmpty()) {
+                return null;
+            }
+            return user.get(ItemRewriter.class).getItems().get(Key.namespaced(this.name));
         }
 
         @Override
         public ItemDescriptor withAmount(final int amount) {
             return new ComplexAliasDescriptor(this.name, amount);
         }
+
     }
 
     record DefaultDescriptor(int itemId, int auxValue, int amount) implements ItemDescriptor {
@@ -92,19 +146,29 @@ public interface ItemDescriptor {
         @Override
         public boolean matchesItem(final UserConnection user, final BedrockItem item) {
             return ((this.itemId == -1 || this.itemId == 0) && item.isEmpty())
-                    || (!item.isEmpty() && item.identifier() == this.itemId && ItemDescriptor.matchesAuxValue(this.auxValue, item));
+                    || (!item.isEmpty() && item.identifier() == this.itemId && item.amount() >= this.amount && ItemDescriptor.matchesAuxValue(this.auxValue, item));
+        }
+
+        @Override
+        public int[] resolveJavaItemIds(final UserConnection user) {
+            if (this.itemId <= 0) {
+                return new int[0];
+            }
+            final short aux = this.auxValue < 0 || this.auxValue == Short.MAX_VALUE ? 0 : (short) this.auxValue;
+            final Item javaItem = user.get(ItemRewriter.class).javaItem(new BedrockItem(this.itemId, aux, (byte) 1));
+            return javaItem == null || javaItem.isEmpty() ? new int[0] : new int[] {javaItem.identifier()};
         }
 
         @Override
         public void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
-            final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
-            final Item javaItem = itemRewriter.javaItem(new BedrockItem(this.itemId));
-            if (javaItem == null) {
-                throw new IllegalStateException("Could not find Java item for Bedrock ID: " + this.itemId);
+            final int[] ids = this.resolveJavaItemIds(user);
+            if (ids.length == 0) {
+                packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+                return;
             }
 
             packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item")); // Slot Display Type
-            packet.write(Types.VAR_INT, javaItem.identifier()); // Item ID
+            packet.write(Types.VAR_INT, ids[0]); // Item ID
         }
 
         @Override
@@ -133,17 +197,26 @@ public interface ItemDescriptor {
         }
 
         @Override
-        public void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
-            final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
+        public int[] resolveJavaItemIds(final UserConnection user) {
             final Integer itemId = this.resolveItemId(user);
             if (itemId == null) {
+                return new int[0];
+            }
+            final short aux = this.auxValue < 0 || this.auxValue == Short.MAX_VALUE ? 0 : (short) this.auxValue;
+            final Item javaItem = user.get(ItemRewriter.class).javaItem(new BedrockItem(itemId, aux, (byte) 1));
+            return javaItem == null || javaItem.isEmpty() ? new int[0] : new int[] {javaItem.identifier()};
+        }
+
+        @Override
+        public void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
+            final int[] ids = this.resolveJavaItemIds(user);
+            if (ids.length == 0) {
                 packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
                 return;
             }
 
-            final Item javaItem = itemRewriter.javaItem(new BedrockItem(itemId, (short) Math.max(0, this.auxValue), (byte) 1));
             packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item")); // Slot Display Type
-            packet.write(Types.VAR_INT, javaItem.identifier()); // Item ID
+            packet.write(Types.VAR_INT, ids[0]); // Item ID
         }
 
         public Integer resolveItemId(final UserConnection user) {
@@ -163,6 +236,7 @@ public interface ItemDescriptor {
     }
 
     record InvalidDescriptor() implements ItemDescriptor {
+
         @Override
         public ItemDescriptorType getType() {
             return ItemDescriptorType.INVALID;
@@ -198,7 +272,7 @@ public interface ItemDescriptor {
 
         @Override
         public boolean matchesItem(final UserConnection user, final BedrockItem item) {
-            if (item.isEmpty()) {
+            if (item.isEmpty() || item.amount() < this.amount) {
                 return false;
             }
             final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
@@ -213,10 +287,49 @@ public interface ItemDescriptor {
         }
 
         @Override
+        public int[] resolveJavaItemIds(final UserConnection user) {
+            final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
+            final Set<Integer> resolved = new LinkedHashSet<>();
+            for (Map.Entry<String, Set<String>> entry : BedrockProtocol.MAPPINGS.getBedrockItemTags().entrySet()) {
+                if (!entry.getValue().contains(this.itemTag)) {
+                    continue;
+                }
+                final Integer bedrockId = itemRewriter.getItems().get(entry.getKey());
+                if (bedrockId == null) {
+                    continue;
+                }
+                final Item javaItem = itemRewriter.javaItem(new BedrockItem(bedrockId));
+                if (javaItem != null && !javaItem.isEmpty()) {
+                    resolved.add(javaItem.identifier());
+                }
+            }
+            final int[] ids = new int[resolved.size()];
+            int index = 0;
+            for (int id : resolved) {
+                ids[index++] = id;
+            }
+            return ids;
+        }
+
+        @Override
         public void writeJavaIngredientData(final PacketWrapper packet, final UserConnection user) {
-            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:tag")); // Slot Display Type
-            //TODO: Convert to Java Tag properly
-            packet.write(Types.IDENTIFIER, Key.of(this.itemTag)); // Item Tag
+            final int[] ids = this.resolveJavaItemIds(user);
+            if (ids.length == 0) {
+                packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:empty"));
+                return;
+            }
+            if (ids.length == 1) {
+                packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item"));
+                packet.write(Types.VAR_INT, ids[0]);
+                return;
+            }
+            packet.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:composite"));
+            packet.write(Types.VAR_INT, ids.length);
+            final int itemDisplayId = BedrockProtocol.MAPPINGS.getJavaSlotDisplayId("minecraft:item");
+            for (int id : ids) {
+                packet.write(Types.VAR_INT, itemDisplayId);
+                packet.write(Types.VAR_INT, id);
+            }
         }
 
         @Override
@@ -239,7 +352,6 @@ public interface ItemDescriptor {
 
         @Override
         public boolean matchesItem(final UserConnection user, final BedrockItem item) {
-            // TODO
             return false;
         }
 

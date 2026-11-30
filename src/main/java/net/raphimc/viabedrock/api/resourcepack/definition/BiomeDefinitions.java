@@ -36,18 +36,34 @@ public class BiomeDefinitions {
         for (ResourcePack pack : resourcePackStorage.getPackStackBottomToTop()) {
             for (String biomePath : pack.content().getFilesDeep("biomes/", ".json")) {
                 try {
-                    final JsonObject biome = pack.content().getJson(biomePath).getAsJsonObject("minecraft:client_biome");
-                    final String name = biome.getAsJsonObject("description").get("identifier").getAsString();
+                    final JsonObject root = pack.content().getJson(biomePath);
+                    if (root == null || !root.has("minecraft:client_biome")) {
+                        continue;
+                    }
+                    final JsonObject biome = root.getAsJsonObject("minecraft:client_biome");
+                    final JsonObject description = biome.getAsJsonObject("description");
+                    if (description == null || !description.has("identifier")) {
+                        continue;
+                    }
+                    final String name = description.get("identifier").getAsString();
                     final BiomeDefinition biomeDefinition = new BiomeDefinition(name);
-                    if (biome.has("components")) {
+                    if (biome.has("components") && biome.get("components").isJsonObject()) {
                         final JsonObject components = biome.getAsJsonObject("components");
-                        if (components.has("minecraft:sky_color")) {
-                            biomeDefinition.skyColor = Integer.parseInt(components.getAsJsonObject("minecraft:sky_color").get("sky_color").getAsString().substring(1, 7), 16);
+                        if (components.has("minecraft:sky_color") && components.getAsJsonObject("minecraft:sky_color").has("sky_color")) {
+                            final String skyHex = components.getAsJsonObject("minecraft:sky_color").get("sky_color").getAsString();
+                            final String trimmed = skyHex.startsWith("#") ? skyHex.substring(1) : skyHex;
+                            if (trimmed.length() >= 6) {
+                                biomeDefinition.skyColor = Integer.parseInt(trimmed.substring(0, 6), 16);
+                            }
                         }
-                        if (components.has("minecraft:water_appearance")) {
-                            biomeDefinition.waterSurfaceColor = Integer.parseInt(components.getAsJsonObject("minecraft:water_appearance").get("surface_color").getAsString().substring(1, 7), 16);
+                        if (components.has("minecraft:water_appearance") && components.getAsJsonObject("minecraft:water_appearance").has("surface_color")) {
+                            final String waterHex = components.getAsJsonObject("minecraft:water_appearance").get("surface_color").getAsString();
+                            final String trimmed = waterHex.startsWith("#") ? waterHex.substring(1) : waterHex;
+                            if (trimmed.length() >= 6) {
+                                biomeDefinition.waterSurfaceColor = Integer.parseInt(trimmed.substring(0, 6), 16);
+                            }
                         }
-                        if (components.has("minecraft:fog_appearance")) {
+                        if (components.has("minecraft:fog_appearance") && components.getAsJsonObject("minecraft:fog_appearance").has("fog_identifier")) {
                             biomeDefinition.fog = Key.namespaced(components.getAsJsonObject("minecraft:fog_appearance").get("fog_identifier").getAsString());
                         }
                     }

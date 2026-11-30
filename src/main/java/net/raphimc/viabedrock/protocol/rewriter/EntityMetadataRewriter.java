@@ -25,7 +25,13 @@ import com.viaversion.viaversion.api.minecraft.VillagerData;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityDataType;
+import com.viaversion.viaversion.api.minecraft.item.StructuredItem;
+import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2IntMap;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
+import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.entity.ArmadilloEntity;
@@ -37,6 +43,7 @@ import net.raphimc.viabedrock.api.util.MathUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorFlags;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.model.EntityAttribute;
 import net.raphimc.viabedrock.protocol.model.EntityProperties;
@@ -44,7 +51,6 @@ import net.raphimc.viabedrock.protocol.storage.EntityPropertyTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
 
-import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.logging.Level;
@@ -55,7 +61,7 @@ public final class EntityMetadataRewriter {
         final EntityTracker entityTracker = user.get(EntityTracker.class);
 
         switch (id) {
-            case RESERVED_0, RESERVED_092 -> { // Entity flags mask
+            case RESERVED_0, RESERVED_092, RESERVED_139 -> { // Entity flags mask
                 final Set<ActorFlags> bedrockFlags = entity.entityFlags();
                 byte javaBitMask = 0; // https://minecraft.wiki/w/Java_Edition_protocol/Entity_metadata#Entity
                 if (bedrockFlags.contains(ActorFlags.ONFIRE)) {
@@ -103,6 +109,15 @@ public final class EntityMetadataRewriter {
                     if (bedrockFlags.contains(ActorFlags.NOAI)) {
                         mobBitMask |= 0x01;
                     }
+                    if (!entity.javaType().is(EntityTypes26_3.GUARDIAN)) {
+                        final EntityData targetData = entity.entityData().get(ActorDataIds.TARGET);
+                        if (targetData != null) {
+                            final long targetId = readNumber(targetData).longValue();
+                            if (targetId != 0L && targetId != -1L) {
+                                mobBitMask |= 0x04;
+                            }
+                        }
+                    }
 
                     javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.MOB_FLAGS), VersionedTypes.V26_3.entityDataTypes().byteType, mobBitMask));
                 }
@@ -147,7 +162,8 @@ public final class EntityMetadataRewriter {
                 }
 
                 if (entity.javaType().is(EntityTypes26_3.SHEEP)) {
-                    byte sheepBitMask = 0;
+                    final EntityData colorData = entity.entityData().get(ActorDataIds.COLOR_INDEX);
+                    byte sheepBitMask = colorData != null ? (byte) (readNumber(colorData).intValue() & 0x0F) : 0;
                     if (bedrockFlags.contains(ActorFlags.SHEARED)) {
                         sheepBitMask |= 0x10;
                     }
@@ -190,17 +206,11 @@ public final class EntityMetadataRewriter {
                 }
 
                 if (entity.javaType().isOrHasParent(EntityTypes26_3.ABSTRACT_HORSE)) {
-                    byte horseFlags = 0;
-                    if (bedrockFlags.contains(ActorFlags.TAMED)) {
-                        horseFlags |= 0x02;
-                    }
-                    if (bedrockFlags.contains(ActorFlags.EATING)) {
-                        horseFlags |= 0x10;
-                    }
-                    if (bedrockFlags.contains(ActorFlags.STANDING)) {
-                        horseFlags |= 0x20;
-                    }
-                    javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.FLAGS), VersionedTypes.V26_3.entityDataTypes().byteType, horseFlags));
+                    javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.FLAGS), VersionedTypes.V26_3.entityDataTypes().byteType, horseFlags(bedrockFlags)));
+                }
+
+                if (isSaddleable(entity.javaType())) {
+                    updateSaddle(user, entity, bedrockFlags.contains(ActorFlags.SADDLED));
                 }
 
                 if (entity.javaType().isOrHasParent(EntityTypes26_3.ABSTRACT_CHESTED_HORSE)) {
@@ -238,7 +248,7 @@ public final class EntityMetadataRewriter {
                     javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.IS_POWERED), VersionedTypes.V26_3.entityDataTypes().booleanType, charged));
 
                     final boolean ignited = bedrockFlags.contains(ActorFlags.IGNITED);
-                    javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.IS_IGNITED), VersionedTypes.V26_3.entityDataTypes().booleanType, ignited));
+                    javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.SWELL_DIR), VersionedTypes.V26_3.entityDataTypes().varIntType, ignited ? 1 : -1));
                 }
 
                 if (entity.javaType().is(EntityTypes26_3.SPIDER)) {
@@ -368,6 +378,9 @@ public final class EntityMetadataRewriter {
                         final int javaVariant = variant;
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.TYPE), VersionedTypes.V26_3.entityDataTypes().varIntType, javaVariant));
                     }
+                    case FOX -> {
+                        javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.TYPE), VersionedTypes.V26_3.entityDataTypes().varIntType, variant == 1 ? 1 : 0));
+                    }
                     case PARROT -> { // TODO: Test when I can
                         final int javaVariant = variant;
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.VARIANT), VersionedTypes.V26_3.entityDataTypes().varIntType, javaVariant));
@@ -407,9 +420,11 @@ public final class EntityMetadataRewriter {
                     case WOLF, CAT -> {
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.COLLAR_COLOR), VersionedTypes.V26_3.entityDataTypes().varIntType, javaColorIndex));
                     }
-                    case SHEEP -> { // TODO: This seems to get overwritten by the entity flags sheared value, need to combine both
-                        byte sheepBitMask = 0;
-                        sheepBitMask |= (byte) (javaColorIndex & 0x0F); // Lower 4 bits for color
+                    case SHEEP -> {
+                        byte sheepBitMask = (byte) (javaColorIndex & 0x0F); // Lower 4 bits for color
+                        if (entity.entityFlags().contains(ActorFlags.SHEARED)) {
+                            sheepBitMask |= 0x10;
+                        }
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.WOOL), VersionedTypes.V26_3.entityDataTypes().byteType, sheepBitMask));
                     }
                     default -> {
@@ -754,7 +769,8 @@ public final class EntityMetadataRewriter {
             case TARGET -> {
                 final long targetId = readNumber(entityData).longValue();
                 if (entity.javaType().is(EntityTypes26_3.GUARDIAN)) {
-                    if (targetId == 0) {
+                    if (targetId == 0 || targetId == -1) {
+                        javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.ATTACK_TARGET), VersionedTypes.V26_3.entityDataTypes().varIntType, 0));
                         break; // No target
                     }
                     final Entity targetEntity = entityTracker.getEntityByUid(targetId);
@@ -763,7 +779,16 @@ public final class EntityMetadataRewriter {
                         break;
                     }
                     javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.ATTACK_TARGET), VersionedTypes.V26_3.entityDataTypes().varIntType, targetEntity.javaId()));
-                } else if (targetId != 0) {
+                } else if (entity.javaType().isOrHasParent(EntityTypes26_3.MOB)) {
+                    byte mobBitMask = 0;
+                    if (entity.entityFlags().contains(ActorFlags.NOAI)) {
+                        mobBitMask |= 0x01;
+                    }
+                    if (targetId != 0L && targetId != -1L) {
+                        mobBitMask |= 0x04;
+                    }
+                    javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.MOB_FLAGS), VersionedTypes.V26_3.entityDataTypes().byteType, mobBitMask));
+                } else if (targetId != 0 && targetId != -1) {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received TARGET for non-GUARDIAN entity " + entity.type() + " with non-zero value " + targetId);
                 }
             }
@@ -848,10 +873,16 @@ public final class EntityMetadataRewriter {
             return;
         }
 
-        final Iterator<EntityProperty> intIterator = expectedProperties.intProperties().iterator();
-
-        for (int i : properties.intProperties().values()) {
-            final EntityProperty property = intIterator.next();
+        for (Int2IntMap.Entry entry : properties.intProperties().int2IntEntrySet()) {
+            final int propIndex = entry.getIntKey();
+            final int i = entry.getIntValue();
+            EntityProperty property = expectedProperties.getProperty(propIndex);
+            if (property == null && propIndex >= 0 && propIndex < expectedProperties.intProperties().size()) {
+                property = expectedProperties.intProperties().get(propIndex);
+            }
+            if (property == null) {
+                continue;
+            }
 
             if (property instanceof EntityProperty.BooleanProperty booleanProperty) {
                 final boolean value = i != 0;
@@ -915,13 +946,14 @@ public final class EntityMetadataRewriter {
 
                         if (registryName != null && variantType != null) {
                             final CompoundTag variantRegistry = registries.getCompoundTag(registryName);
-                            // TODO: Could be cleaned up
                             int javaVariant = -1;
+                            int currentIndex = 0;
                             for (String key : variantRegistry.keySet()) {
-                                javaVariant++;
                                 if (key.equals(namespacedVariant)) {
+                                    javaVariant = currentIndex;
                                     break;
                                 }
+                                currentIndex++;
                             }
 
                             if (javaVariant != -1) {
@@ -932,7 +964,11 @@ public final class EntityMetadataRewriter {
                         }
                     }
                     case "minecraft:sound_variant" -> {
-                        final String namespacedVariant = Key.namespaced(value);
+                        final String namespacedVariant = switch (Key.namespaced(value)) {
+                            case "minecraft:default" -> "minecraft:classic";
+                            case "minecraft:mad" -> "minecraft:angry";
+                            default -> Key.namespaced(value);
+                        };
 
                         final String registryName = switch (entity.javaType()) {
                             case CHICKEN -> "minecraft:chicken_sound_variant";
@@ -956,13 +992,14 @@ public final class EntityMetadataRewriter {
 
                         if (registryName != null && variantType != null) {
                             final CompoundTag variantRegistry = registries.getCompoundTag(registryName);
-                            // TODO: Could be cleaned up
                             int javaVariant = -1;
+                            int currentIndex = 0;
                             for (String key : variantRegistry.keySet()) {
-                                javaVariant++;
                                 if (key.equals(namespacedVariant)) {
+                                    javaVariant = currentIndex;
                                     break;
                                 }
+                                currentIndex++;
                             }
 
                             if (javaVariant != -1) {
@@ -1023,13 +1060,55 @@ public final class EntityMetadataRewriter {
             }
         }
 
-        final Iterator<EntityProperty.FloatProperty> floatIterator = expectedProperties.floatProperties().iterator();
+        for (Int2ObjectMap.Entry<Float> entry : properties.floatProperties().int2ObjectEntrySet()) {
+            final int propIndex = entry.getIntKey();
+            final float value = entry.getValue();
+            EntityProperty property = expectedProperties.getProperty(propIndex);
+            if (!(property instanceof EntityProperty.FloatProperty) && propIndex >= 0 && propIndex < expectedProperties.floatProperties().size()) {
+                property = expectedProperties.floatProperties().get(propIndex);
+            }
+            if (!(property instanceof EntityProperty.FloatProperty floatProperty)) {
+                continue;
+            }
 
-        for (float value : properties.floatProperties().values()) {
-            final EntityProperty.FloatProperty property = floatIterator.next();
-
-            ViaBedrock.getPlatform().getLogger().warning("Received float property " + property.identifier() + " for entity " + entity.type() + " with value " + value);
+            ViaBedrock.getPlatform().getLogger().warning("Received float property " + floatProperty.identifier() + " for entity " + entity.type() + " with value " + value);
         }
+    }
+
+    static byte horseFlags(final Set<ActorFlags> bedrockFlags) {
+        byte flags = 0;
+        if (bedrockFlags.contains(ActorFlags.TAMED)) {
+            flags |= 0x02;
+        }
+        if (bedrockFlags.contains(ActorFlags.EATING)) {
+            flags |= 0x10;
+        }
+        if (bedrockFlags.contains(ActorFlags.STANDING)) {
+            flags |= 0x20;
+        }
+        return flags;
+    }
+
+    static boolean isSaddleable(final EntityTypes26_3 type) {
+        return (type.isOrHasParent(EntityTypes26_3.ABSTRACT_HORSE) && !type.isOrHasParent(EntityTypes26_3.LLAMA))
+            || type.is(EntityTypes26_3.PIG)
+            || type.is(EntityTypes26_3.STRIDER)
+            || type.is(EntityTypes26_3.NAUTILUS)
+            || type.is(EntityTypes26_3.ZOMBIE_NAUTILUS);
+    }
+
+    private static void updateSaddle(final UserConnection user, final Entity entity, final boolean saddled) {
+        if (entity.javaSaddled() != null && entity.javaSaddled() == saddled) {
+            return;
+        }
+        entity.setJavaSaddled(saddled);
+        final PacketWrapper equipment = PacketWrapper.create(ClientboundPackets26_3.SET_EQUIPMENT, user);
+        equipment.write(Types.VAR_INT, entity.javaId()); // entity id
+        equipment.write(Types.BYTE, (byte) EquipmentSlot.SADDLE.ordinal()); // slot
+        equipment.write(VersionedTypes.V26_3.item, saddled
+            ? new StructuredItem(BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:saddle"), 1)
+            : StructuredItem.empty()); // item
+        equipment.scheduleSend(BedrockProtocol.class);
     }
 
     private static Number readNumber(final EntityData data) {

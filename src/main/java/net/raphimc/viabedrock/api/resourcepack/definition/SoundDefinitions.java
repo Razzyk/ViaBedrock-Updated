@@ -26,8 +26,10 @@ import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
 import net.raphimc.viabedrock.api.util.JsonUtil;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
 
@@ -41,34 +43,8 @@ public class SoundDefinitions {
 
     public SoundDefinitions(final ResourcePackStorage resourcePackStorage) {
         for (ResourcePack pack : resourcePackStorage.getPackStackBottomToTop()) {
-            if (pack.content().contains("sounds/sound_definitions.json")) {
-                try {
-                    JsonObject soundDefinitions = pack.content().getJson("sounds/sound_definitions.json");
-                    soundDefinitions = soundDefinitions.has("sound_definitions") ? soundDefinitions.getAsJsonObject("sound_definitions") : soundDefinitions;
-                    for (Map.Entry<String, JsonElement> entry : soundDefinitions.entrySet()) {
-                        final JsonObject entryData = entry.getValue().getAsJsonObject();
-                        final String category = entryData.has("category") ? entryData.get("category").getAsString() : null;
-                        final SoundDefinition soundDefinition = new SoundDefinition(entry.getKey(), category);
-                        this.soundDefinitions.put(entry.getKey(), soundDefinition);
-                    }
-                } catch (final Throwable e) {
-                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse sound_definitions.json in pack " + pack.key(), e);
-                }
-            }
-            if (pack.content().contains("__brarchive/sounds/sound_definitions.json")) {
-                try {
-                    JsonObject soundDefinitions = pack.content().getJson("__brarchive/sounds/sound_definitions.json");
-                    soundDefinitions = soundDefinitions.has("sound_definitions") ? soundDefinitions.getAsJsonObject("sound_definitions") : soundDefinitions;
-                    for (Map.Entry<String, JsonElement> entry : soundDefinitions.entrySet()) {
-                        final JsonObject entryData = entry.getValue().getAsJsonObject();
-                        final String category = entryData.has("category") ? entryData.get("category").getAsString() : null;
-                        final SoundDefinition soundDefinition = new SoundDefinition(entry.getKey(), category);
-                        this.soundDefinitions.put(entry.getKey(), soundDefinition);
-                    }
-                } catch (final Throwable e) {
-                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse sound_definitions.json in pack " + pack.key(), e);
-                }
-            }
+            this.readDefinitions(pack, "sounds/sound_definitions.json");
+            this.readDefinitions(pack, "__brarchive/sounds/sound_definitions.json");
             if (pack.content().contains("sounds.json")) {
                 try {
                     final JsonObject sounds = pack.content().getJson("sounds.json");
@@ -116,6 +92,33 @@ public class SoundDefinitions {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse sounds.json in pack " + pack.key(), e);
                 }
             }
+        }
+    }
+
+    private void readDefinitions(final ResourcePack pack, final String path) {
+        if (!pack.content().contains(path)) {
+            return;
+        }
+        try {
+            final JsonObject root = pack.content().getJson(path);
+            final JsonObject definitions = root.has("sound_definitions") ? root.getAsJsonObject("sound_definitions") : root;
+            for (Map.Entry<String, JsonElement> entry : definitions.entrySet()) {
+                final JsonObject value = entry.getValue().getAsJsonObject();
+                final String category = value.has("category") ? value.get("category").getAsString() : null;
+                final List<SoundFile> files = new ArrayList<>();
+                if (value.get("sounds") instanceof JsonArray sounds) {
+                    for (JsonElement sound : sounds) {
+                        if (sound.isJsonPrimitive()) {
+                            files.add(new SoundFile(sound.getAsString(), new JsonObject()));
+                        } else if (sound instanceof JsonObject file && file.has("name")) {
+                            files.add(new SoundFile(file.get("name").getAsString(), file));
+                        }
+                    }
+                }
+                this.soundDefinitions.put(entry.getKey(), new SoundDefinition(entry.getKey(), category, List.copyOf(files)));
+            }
+        } catch (final RuntimeException e) {
+            ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse " + path + " in pack " + pack.key(), e);
         }
     }
 
@@ -191,7 +194,10 @@ public class SoundDefinitions {
         return Collections.unmodifiableMap(this.blockSounds);
     }
 
-    public record SoundDefinition(String name, String category) {
+    public record SoundDefinition(String name, String category, List<SoundFile> files) {
+    }
+
+    public record SoundFile(String path, JsonObject properties) {
     }
 
     public record ConfiguredSound(String sound, float minVolume, float maxVolume, float minPitch, float maxPitch) {

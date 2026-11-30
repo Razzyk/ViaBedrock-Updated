@@ -98,24 +98,29 @@ public class NetworkItemStackDescriptorType extends Type<BedrockItem> {
             buffer.writeBoolean(false);
         }
         BedrockTypes.UNSIGNED_VAR_INT.write(buffer, value.blockRuntimeId());
+        writeUserData(buffer, value, value.identifier() == this.blockingId);
+    }
 
+    public static void writeUserData(final ByteBuf buffer, final BedrockItem value, final boolean blockingItem) {
         final ByteBuf userData = buffer.alloc().buffer();
-        if (value.tag() != null) {
-            userData.writeShortLE(-1);
-            userData.writeByte(1);
-            BedrockTypes.TAG_LE.write(userData, value.tag());
-        } else {
-            userData.writeShortLE(0);
+        try {
+            if (value.tag() != null) {
+                userData.writeShortLE(-1);
+                userData.writeByte(1);
+                BedrockTypes.TAG_LE.write(userData, value.tag());
+            } else {
+                userData.writeShortLE(0);
+            }
+            BedrockTypes.UTF8_STRING_ARRAY.write(userData, value.canPlace());
+            BedrockTypes.UTF8_STRING_ARRAY.write(userData, value.canBreak());
+            if (blockingItem) {
+                userData.writeLongLE(value.blockingTicks());
+            }
+            BedrockTypes.UNSIGNED_VAR_INT.write(buffer, userData.readableBytes());
+            buffer.writeBytes(userData);
+        } finally {
+            userData.release();
         }
-        BedrockTypes.UTF8_STRING_ARRAY.write(userData, value.canPlace());
-        BedrockTypes.UTF8_STRING_ARRAY.write(userData, value.canBreak());
-        if (value.identifier() == this.blockingId) {
-            userData.writeLongLE(value.blockingTicks());
-        }
-
-        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, userData.readableBytes());
-        buffer.writeBytes(userData);
-        userData.release();
     }
 
 }

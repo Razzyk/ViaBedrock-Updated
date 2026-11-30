@@ -82,6 +82,21 @@ public final class ViaBedrockUtilityInterface {
         pluginMessage.send(BedrockProtocol.class);
     }
 
+    public static void animateCustomEntity(final UserConnection user, final UUID uuid, final String animation,
+                                           final String nextState, final String stopCondition, final String controller,
+                                           final float blendOutTime) {
+        final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_3.CUSTOM_PAYLOAD, user);
+        pluginMessage.write(Types.STRING, CHANNEL);
+        pluginMessage.write(Types.INT, PayloadType.ANIMATE.ordinal());
+        pluginMessage.write(Types.UUID, uuid);
+        writeString(pluginMessage, animation == null ? "" : animation);
+        writeString(pluginMessage, nextState == null ? "" : nextState);
+        writeString(pluginMessage, stopCondition == null ? "" : stopCondition);
+        writeString(pluginMessage, controller == null ? "" : controller);
+        pluginMessage.write(Types.FLOAT, blendOutTime);
+        pluginMessage.send(BedrockProtocol.class);
+    }
+
     public static void sendSkin(final UserConnection user, final UUID uuid, final SkinData skin) {
         if (skin.skinData() == null || skin.persona()) {
             return;

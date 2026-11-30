@@ -26,15 +26,18 @@ import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.util.EnumUtil;
+import net.raphimc.viabedrock.api.util.TextUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorFlags;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.DataItemType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.BossEventOperationType;
+import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.model.EntityProperties;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.rewriter.EntityMetadataRewriter;
+import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
 
@@ -71,6 +74,8 @@ public class Entity {
     // Mounting
     protected List<Long> passengers = new ArrayList<>();
     protected long mountRuntimeId = -1;
+    protected long mountUniqueId = -1;
+    private Boolean javaSaddled;
 
     public Entity(final UserConnection user, final long uniqueId, final long runtimeId, final String type, final int javaId, final UUID javaUuid, final EntityTypes26_3 javaType) {
         this.user = user;
@@ -110,6 +115,7 @@ public class Entity {
     }
 
     public final void updateEntityData(final EntityData[] entityData, final List<EntityData> javaEntityData) {
+        boolean nameChanged = false;
         for (EntityData data : entityData) {
             final ActorDataIds dataId = ActorDataIds.getByValue(data.id());
             if (dataId == null) {
@@ -122,12 +128,46 @@ public class Entity {
                 continue;
             }
             this.entityData.put(dataId, data);
+            nameChanged |= dataId == ActorDataIds.NAME || dataId == ActorDataIds.NAMETAG_ALWAYS_SHOW
+                || dataId == ActorDataIds.RESERVED_0 || dataId == ActorDataIds.RESERVED_054;
             if (!this.translateEntityData(dataId, data, javaEntityData)) {
                 // TODO: Log warning when entity data translation is fully implemented
                 // ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received unknown entity data: " + dataId + " for entity type: " + this.type);
             }
         }
+        if (nameChanged) {
+            this.updateNameTag(javaEntityData);
+        }
         this.onEntityDataChanged();
+    }
+
+    protected String translatedName(final String value) {
+        final ResourcePackStorage packs = this.user.get(ResourcePackStorage.class);
+        return packs != null ? packs.getTexts().translateDisplayText(value) : value;
+    }
+
+    protected String displayName() {
+        final EntityData data = this.entityData.get(ActorDataIds.NAME);
+        return data == null ? "" : this.translatedName(data.value());
+    }
+
+    protected boolean alwaysShowName() {
+        final EntityData data = this.entityData.get(ActorDataIds.NAMETAG_ALWAYS_SHOW);
+        if (data != null) {
+            return ((Number) data.getValue()).intValue() != 0;
+        }
+        return this.entityFlags().contains(ActorFlags.ALWAYS_SHOW_NAME) || "minecraft:npc".equals(this.type) || this instanceof CustomEntity;
+    }
+
+    protected void updateNameTag(final List<EntityData> javaEntityData) {
+        if (this.entityData.containsKey(ActorDataIds.NAME)) {
+            final String text = this.displayName();
+            this.setName(text);
+            javaEntityData.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.CUSTOM_NAME),
+                VersionedTypes.V26_3.entityDataTypes.optionalComponentType, text.isBlank() ? null : TextUtil.stringToNbt(text)));
+            javaEntityData.add(new EntityData(this.getJavaEntityDataIndex(EntityDataFields.CUSTOM_NAME_VISIBLE),
+                VersionedTypes.V26_3.entityDataTypes.booleanType, !text.isBlank() && this.alwaysShowName()));
+        }
     }
 
     public final void translateEntityProperties(final EntityProperties properties, final List<EntityData> javaEntityData) {
@@ -148,6 +188,9 @@ public class Entity {
     }
 
     public float eyeOffset() {
+        if (this.javaType == EntityTypes26_3.FALLING_BLOCK || this.javaType == EntityTypes26_3.TNT) {
+            return 0.49F;
+        }
         return 0F;
     }
 
@@ -179,16 +222,32 @@ public class Entity {
         return this.position;
     }
 
+    public Position3f javaPosition() {
+        return this.position.subtract(0F, this.eyeOffset(), 0F);
+    }
+
     public void setPosition(final Position3f position) {
         this.position = position;
+    }
+
+    public void setJavaPosition(final Position3f position) {
+        this.setPosition(position.add(0F, this.eyeOffset(), 0F));
     }
 
     public Position3f rotation() {
         return this.rotation;
     }
 
+    public Position3f javaRotation() {
+        return this.rotation;
+    }
+
     public void setRotation(final Position3f rotation) {
         this.rotation = rotation;
+    }
+
+    public void setJavaRotation(final Position3f rotation) {
+        this.setRotation(rotation);
     }
 
     public boolean isOnGround() {
@@ -237,14 +296,23 @@ public class Entity {
         this.hasBossBar = hasBossBar;
     }
 
-    public void addPassenger(final long passengerRuntimeId) {
-        if (!this.passengers.contains(passengerRuntimeId)) {
-            this.passengers.add(passengerRuntimeId);
+    public void addRider(final long passengerUniqueId) {
+        this.passengers.remove(passengerUniqueId);
+        this.passengers.add(0, passengerUniqueId);
+    }
+
+    public void addPassenger(final long passengerUniqueId) {
+        if (!this.passengers.contains(passengerUniqueId)) {
+            this.passengers.add(passengerUniqueId);
         }
     }
 
-    public void removePassenger(final long passengerRuntimeId) {
-        this.passengers.remove(passengerRuntimeId);
+    public void removePassenger(final long passengerUniqueId) {
+        this.passengers.remove(passengerUniqueId);
+    }
+
+    public void clearPassengers() {
+        this.passengers.clear();
     }
 
     public List<Long> passengers() {
@@ -257,6 +325,22 @@ public class Entity {
 
     public long mountEntityRuntimeId() {
         return this.mountRuntimeId;
+    }
+
+    public void setMountEntityUniqueId(final long uniqueId) {
+        this.mountUniqueId = uniqueId;
+    }
+
+    public long mountEntityUniqueId() {
+        return this.mountUniqueId;
+    }
+
+    public Boolean javaSaddled() {
+        return this.javaSaddled;
+    }
+
+    public void setJavaSaddled(final Boolean javaSaddled) {
+        this.javaSaddled = javaSaddled;
     }
 
     public final int getJavaEntityDataIndex(final String fieldName) {

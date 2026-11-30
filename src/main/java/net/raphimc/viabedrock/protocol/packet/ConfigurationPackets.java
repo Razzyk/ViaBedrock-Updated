@@ -38,6 +38,7 @@ public final class ConfigurationPackets {
         protocol.registerServerboundTransition(ServerboundConfigurationPackets1_21_9.FINISH_CONFIGURATION, null, wrapper -> {
             wrapper.cancel();
             wrapper.user().getProtocolInfo().setClientState(State.PLAY);
+            ResourcePackPackets.sendPendingServerBlockPack(wrapper.user());
         });
         protocol.registerServerbound(ServerboundPackets26_3.CONFIGURATION_ACKNOWLEDGED, null, wrapper -> {
             wrapper.cancel();

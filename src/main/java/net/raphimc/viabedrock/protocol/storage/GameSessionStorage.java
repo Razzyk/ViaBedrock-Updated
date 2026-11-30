@@ -27,6 +27,7 @@ import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.JavaRegistries;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ChatRestrictionLevel;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.Difficulty;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
 
 import java.util.HashMap;
@@ -44,6 +45,7 @@ public class GameSessionStorage extends StoredObject {
     private boolean flatGenerator;
     private int movementRewindHistorySize;
     private GameType levelGameType;
+    private Difficulty difficulty = Difficulty.Unknown;
     private long levelTime;
     private boolean hardcoreMode;
     private ChatRestrictionLevel chatRestrictionLevel;
@@ -123,6 +125,14 @@ public class GameSessionStorage extends StoredObject {
 
     public void setLevelGameType(final GameType levelGameType) {
         this.levelGameType = levelGameType;
+    }
+
+    public Difficulty getDifficulty() {
+        return this.difficulty;
+    }
+
+    public void setDifficulty(final Difficulty difficulty) {
+        this.difficulty = difficulty;
     }
 
     public long getLevelTime() {

@@ -17,6 +17,8 @@
  */
 package net.raphimc.viabedrock.api.resourcepack.definition;
 
+import com.viaversion.viaversion.libs.gson.JsonElement;
+import com.viaversion.viaversion.libs.gson.JsonObject;
 import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
@@ -25,22 +27,38 @@ import org.cube.converter.data.bedrock.BedrockAttachableData;
 import org.cube.converter.parser.bedrock.data.impl.BedrockAttachableParser;
 
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 
 // https://wiki.bedrock.dev/items/attachables.html
 public class AttachableDefinitions {
 
-    private final Map<String, AttachableDefinition> attachables = new HashMap<>();
+    private final Map<String, AttachableDefinition> attachables = new LinkedHashMap<>();
 
     public AttachableDefinitions(final ResourcePackStorage resourcePackStorage) {
         for (ResourcePack pack : resourcePackStorage.getPackStackBottomToTop()) {
             for (String attachablePath : pack.content().getFilesDeep("attachables/", ".json")) {
                 try {
-                    final BedrockAttachableData attachableData = BedrockAttachableParser.parse(pack.content().getString(attachablePath));
+                    final JsonObject root = pack.content().getJson(attachablePath);
+                    if (root == null) {
+                        continue;
+                    }
+                    final BedrockAttachableData attachableData = BedrockAttachableParser.parse(root.toString());
                     final String identifier = Key.namespaced(attachableData.getIdentifier());
-                    this.attachables.put(identifier, new AttachableDefinition(identifier, attachableData));
+                    final Map<String, String> items = new LinkedHashMap<>();
+                    final JsonObject attachable = root.getAsJsonObject("minecraft:attachable");
+                    final JsonObject description = attachable != null ? attachable.getAsJsonObject("description") : null;
+                    if (description != null && description.has("item") && description.get("item").isJsonObject()) {
+                        for (final Map.Entry<String, JsonElement> entry : description.getAsJsonObject("item").entrySet()) {
+                            if (entry.getValue().isJsonPrimitive()) {
+                                items.put(Key.namespaced(entry.getKey()), entry.getValue().getAsString());
+                            }
+                        }
+                    }
+                    this.attachables.remove(identifier);
+                    this.attachables.put(identifier, new AttachableDefinition(identifier, attachableData, items));
                 } catch (final Throwable e) {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse attachable definition " + attachablePath + " in pack " + pack.key(), e);
                 }
@@ -52,7 +70,36 @@ public class AttachableDefinitions {
         return Collections.unmodifiableMap(this.attachables);
     }
 
-    public record AttachableDefinition(String identifier, BedrockAttachableData attachableData) {
+    public AttachableDefinition selectItem(final String item, final Predicate<String> condition) {
+        final String identifier = Key.namespaced(item);
+        AttachableDefinition selected = null;
+        for (final AttachableDefinition definition : this.attachables.values()) {
+            final String expression = definition.itemCondition(identifier);
+            if (expression != null && condition.test(expression)) {
+                selected = definition;
+            }
+        }
+        if (selected != null) {
+            return selected;
+        }
+        final AttachableDefinition generic = this.attachables.get(identifier);
+        return generic != null && generic.itemBindings().isEmpty() ? generic : null;
+    }
+
+    public record AttachableDefinition(String identifier, BedrockAttachableData attachableData, Map<String, String> itemBindings) {
+
+        public AttachableDefinition(final String identifier, final BedrockAttachableData attachableData) {
+            this(identifier, attachableData, Map.of());
+        }
+
+        public AttachableDefinition {
+            itemBindings = Map.copyOf(itemBindings);
+        }
+
+        public String itemCondition(final String item) {
+            return this.itemBindings.get(Key.namespaced(item));
+        }
+
     }
 
 }

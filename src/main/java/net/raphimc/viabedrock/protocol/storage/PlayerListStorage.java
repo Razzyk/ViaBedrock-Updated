@@ -18,12 +18,16 @@
 package net.raphimc.viabedrock.protocol.storage;
 
 import com.viaversion.viaversion.api.connection.StorableObject;
+import com.viaversion.viaversion.api.minecraft.GameProfile;
 import com.viaversion.viaversion.util.Pair;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.GameMode;
 import net.raphimc.viabedrock.protocol.rewriter.GameTypeRewriter;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -32,6 +36,25 @@ public class PlayerListStorage implements StorableObject {
     private final Map<UUID, Pair<Long, String>> playerList = new HashMap<>();
 
     private final Map<UUID, PlayerGameType> gameTypes = new HashMap<>();
+
+    private final Map<UUID, GameProfile> pendingProfiles = new LinkedHashMap<>();
+
+    public void addPendingProfile(final GameProfile profile) {
+        this.pendingProfiles.put(profile.id(), profile);
+    }
+
+    public void removePendingProfile(final UUID uuid) {
+        this.pendingProfiles.remove(uuid);
+    }
+
+    public List<GameProfile> drainPendingProfiles() {
+        if (this.pendingProfiles.isEmpty()) {
+            return List.of();
+        }
+        final List<GameProfile> profiles = new ArrayList<>(this.pendingProfiles.values());
+        this.pendingProfiles.clear();
+        return profiles;
+    }
 
     public Pair<Long, String> addPlayer(final UUID uuid, final long entityUniqueId, final String name) {
         final Pair<Long, String> previous = this.playerList.put(uuid, new Pair<>(entityUniqueId, name));

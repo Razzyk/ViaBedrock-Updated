@@ -22,6 +22,8 @@ import com.viaversion.viaversion.api.minecraft.GameProfile;
 import com.viaversion.viaversion.api.minecraft.Vector3d;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
+import com.viaversion.viaversion.api.minecraft.item.data.EnumTypes;
+import com.viaversion.viaversion.api.minecraft.item.data.SwingAnimation;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
@@ -42,12 +44,14 @@ import net.raphimc.viabedrock.protocol.data.enums.java.Relative;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.PlayerInfoUpdateAction;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
+import net.raphimc.viabedrock.protocol.model.EntityLink;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.model.SkinData;
 import net.raphimc.viabedrock.protocol.provider.SkinProvider;
 import net.raphimc.viabedrock.protocol.rewriter.GameTypeRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
+import net.raphimc.viabedrock.protocol.storage.ClientVisualsStorage;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.PlayerListStorage;
@@ -57,6 +61,8 @@ import java.util.UUID;
 import java.util.logging.Level;
 
 public final class OtherPlayerPackets {
+
+    private static final SwingAnimation EMOTE_SWING_ANIMATION = new SwingAnimation(EnumTypes.SWING_ANIMATION1_21_11.idFromName("whack"), 6);
 
     public static void register(final BedrockProtocol protocol) {
         protocol.registerClientbound(ClientboundBedrockPackets.ADD_PLAYER, ClientboundPackets26_3.ADD_ENTITY, wrapper -> {
@@ -76,13 +82,14 @@ public final class OtherPlayerPackets {
             final EntityData[] entityData = wrapper.read(BedrockTypes.ENTITY_DATA_ARRAY); // entity data
             wrapper.read(BedrockTypes.ENTITY_PROPERTIES); // entity properties
             final PlayerAbilities abilities = wrapper.read(BedrockTypes.PLAYER_ABILITIES); // abilities
-            wrapper.read(BedrockTypes.ENTITY_LINK_ARRAY); // entity links
+            final EntityLink[] entityLinks = wrapper.read(BedrockTypes.ENTITY_LINK_ARRAY); // entity links
             wrapper.read(BedrockTypes.OPTIONAL_PASSENGER_OF_BLOCKS); // passenger of blocks
             final String deviceId = wrapper.read(BedrockTypes.STRING); // device id
             final int buildPlatform = wrapper.read(BedrockTypes.INT_LE); // build platform
 
             final PlayerEntity entity = entityTracker.addEntity(new PlayerEntity(wrapper.user(), entityRuntimeId, entityTracker.getNextJavaEntityId(), uuid, abilities));
-            entity.setPosition(position);
+            // AddPlayer supplies feet rather than MovePlayer's eye origin.
+            entity.setJavaPosition(position);
             entity.setRotation(rotation);
             entity.updateName(username);
             wrapper.user().get(PlayerListStorage.class).setGameType(uuid, abilities.entityUniqueId(), gameType);
@@ -122,6 +129,7 @@ public final class OtherPlayerPackets {
 
             entity.sendInitialEntityData();
             entity.updateEntityData(entityData);
+            InteractionPackets.applyEntityLinks(wrapper.user(), entityLinks);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.MOVE_PLAYER, ClientboundPackets26_3.ENTITY_POSITION_SYNC, wrapper -> {
             final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
@@ -132,7 +140,7 @@ public final class OtherPlayerPackets {
             final PositionMode mode = PositionMode.getByValue(wrapper.read(Types.BYTE), PositionMode.OnlyHeadRot); // mode
             final boolean onGround = wrapper.read(Types.BOOLEAN); // on ground
             wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG); // riding entity runtime id
-            if (wrapper.read(Types.BOOLEAN) && mode == PositionMode.Teleport) {
+            if (wrapper.read(Types.BOOLEAN)) { // has teleport data
                 wrapper.read(BedrockTypes.INT_LE); // teleportation cause
                 wrapper.read(BedrockTypes.INT_LE); // entity type
             }
@@ -201,6 +209,36 @@ public final class OtherPlayerPackets {
                 wrapper.cancel();
             } else {
                 wrapper.cancel();
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.EMOTE, null, wrapper -> {
+            wrapper.cancel();
+            final long entityRuntimeId = wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG);
+            final String emoteId = wrapper.read(BedrockTypes.STRING);
+            final int emoteLength = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+            wrapper.read(BedrockTypes.STRING); // xuid
+            wrapper.read(BedrockTypes.STRING); // platform id
+            final short flags = wrapper.read(Types.UNSIGNED_BYTE);
+
+            final Entity entity = wrapper.user().get(EntityTracker.class).getEntityByRid(entityRuntimeId);
+            if (entity == null) {
+                return;
+            }
+            wrapper.user().get(ClientVisualsStorage.class).recordEmote(entity.javaId(), emoteId, emoteLength, (flags & 2) != 0);
+
+            final PacketWrapper swing = PacketWrapper.create(ClientboundPackets26_3.SWING_ANIMATION, wrapper.user());
+            swing.write(Types.VAR_INT, entity.javaId());
+            swing.write(Types.VAR_INT, 0); // main hand
+            swing.write(SwingAnimation.TYPE, EMOTE_SWING_ANIMATION);
+            swing.send(BedrockProtocol.class);
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.EMOTE_LIST, null, wrapper -> {
+            wrapper.cancel();
+            final long playerRuntimeId = wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG);
+            final UUID[] emotePieces = wrapper.read(BedrockTypes.UUID_ARRAY);
+            final Entity entity = wrapper.user().get(EntityTracker.class).getEntityByRid(playerRuntimeId);
+            if (entity != null) {
+                wrapper.user().get(ClientVisualsStorage.class).setPlayerEmotes(entity.javaId(), emotePieces);
             }
         });
     }

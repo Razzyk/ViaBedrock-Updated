@@ -18,16 +18,21 @@
 package net.raphimc.viabedrock.protocol.storage;
 
 import com.viaversion.viaversion.api.connection.StorableObject;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.util.Pair;
 import net.raphimc.viabedrock.api.model.scoreboard.ScoreboardEntry;
 import net.raphimc.viabedrock.api.model.scoreboard.ScoreboardObjective;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 public class ScoreboardTracker implements StorableObject {
 
     private final Map<String, ScoreboardObjective> objectives = new HashMap<>();
+    private final Map<Long, UUID> virtualBossBars = new HashMap<>();
 
     public boolean hasObjective(final String name) {
         return this.objectives.containsKey(name);
@@ -43,6 +48,36 @@ public class ScoreboardTracker implements StorableObject {
 
     public void removeObjective(final String name) {
         this.objectives.remove(name);
+    }
+
+    public void removeEntryFromAllObjectives(final UserConnection user, final long scoreboardId) {
+        for (ScoreboardObjective objective : this.objectives.values()) {
+            if (objective.getEntry(scoreboardId) != null) {
+                objective.removeEntry(user, scoreboardId);
+            }
+        }
+    }
+
+    public boolean hasVirtualBossBar(final long bossEntityUniqueId) {
+        return this.virtualBossBars.containsKey(bossEntityUniqueId);
+    }
+
+    public UUID getOrCreateVirtualBossBar(final long bossEntityUniqueId) {
+        return this.virtualBossBars.computeIfAbsent(bossEntityUniqueId, id -> new UUID(0x424544524F434B00L, id));
+    }
+
+    public UUID getVirtualBossBar(final long bossEntityUniqueId) {
+        return this.virtualBossBars.get(bossEntityUniqueId);
+    }
+
+    public UUID removeVirtualBossBar(final long bossEntityUniqueId) {
+        return this.virtualBossBars.remove(bossEntityUniqueId);
+    }
+
+    public Set<UUID> drainVirtualBossBars() {
+        final Set<UUID> uuids = new HashSet<>(this.virtualBossBars.values());
+        this.virtualBossBars.clear();
+        return uuids;
     }
 
     public Pair<ScoreboardObjective, ScoreboardEntry> getEntry(final long scoreboardId) {

@@ -26,7 +26,6 @@ import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 
 import net.raphimc.viabedrock.api.model.container.Container;
-import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
@@ -39,6 +38,8 @@ import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestInfo;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestSlotInfo;
+import net.raphimc.viabedrock.protocol.model.recipe.RecipeType;
+import net.raphimc.viabedrock.protocol.model.recipe.SmithingRecipe;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.*;
 
@@ -62,7 +63,7 @@ public class SmithingContainer extends Container {
             case TEMPLATE_SLOT -> new FullContainerName(ContainerEnumName.SmithingTableTemplateContainer, null);
             case INPUT_SLOT -> new FullContainerName(ContainerEnumName.SmithingTableInputContainer, null);
             case MATERIAL_SLOT -> new FullContainerName(ContainerEnumName.SmithingTableMaterialContainer, null);
-            case RESULT_SLOT -> new FullContainerName(ContainerEnumName.SmithingTableResultPreviewContainer, null); //TODO: CreatedOutputContainer?
+            case RESULT_SLOT -> new FullContainerName(ContainerEnumName.CreatedOutputContainer, null);
             default -> throw new IllegalArgumentException("Invalid slot for Smithing Container: " + slot);
         };
     }
@@ -99,40 +100,49 @@ public class SmithingContainer extends Container {
     public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
         boolean result = false;
         if (javaSlot != 3) {
-            // Handle click first so we update the crafting grid before checking for a recipe
             result = super.handleClick(revision, javaSlot, button, action);
         }
 
-        final ItemRewriter itemRewriter = user.get(ItemRewriter.class);
-        final CraftingDataTracker tracker = user.get(CraftingDataTracker.class);
+        final CraftingDataTracker tracker = this.user.get(CraftingDataTracker.class);
         final CraftingDataStorage craftingDataStorage = tracker.getRecipeData(this, "smithing_table");
-        final BedrockItem resultItem = BedrockItem.empty();
-        final PacketWrapper containerSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, user);
-        containerSlot.write(Types.VAR_INT, (int) this.containerId());
-        containerSlot.write(Types.VAR_INT, revision);
-        containerSlot.write(Types.SHORT, (short) 3); // Output slot
-        containerSlot.write(VersionedTypes.V26_3.item, itemRewriter.javaItem(resultItem));
-        containerSlot.send(BedrockProtocol.class);
+        final BedrockItem resultItem = this.resolveResultItem(craftingDataStorage);
+        this.setItem(RESULT_SLOT, resultItem);
+        this.sendOutputSlot(revision, resultItem);
 
-        if (craftingDataStorage == null) {
-            // No valid recipe found
+        if (craftingDataStorage == null || javaSlot != 3) {
             return result;
         }
-
-        if (javaSlot != 3) {
-            // Handle click first so we update the crafting grid before checking for a recipe
-            return result;
+        if ((action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE)
+            || !this.user.get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
+            return false;
         }
 
-        final InventoryTracker inventoryTracker = user.get(InventoryTracker.class);
-        final InventoryRequestTracker inventoryRequestTracker = user.get(InventoryRequestTracker.class);
+        final InventoryTracker inventoryTracker = this.user.get(InventoryTracker.class);
+        final InventoryRequestTracker inventoryRequestTracker = this.user.get(InventoryRequestTracker.class);
+        final Container cursor = inventoryTracker.getHudContainer();
+        final Container playerInventory = inventoryTracker.getInventoryContainer();
+        final Container destination;
+        final int destSlot;
+        if (action == ContainerInput.QUICK_MOVE) {
+            destination = playerInventory;
+            destSlot = this.findEmptySlot(playerInventory);
+            if (destSlot < 0) {
+                return false;
+            }
+        } else {
+            if (!cursor.getItem(0).isEmpty()) {
+                return false;
+            }
+            destination = cursor;
+            destSlot = 0;
+        }
 
         final List<Container> prevContainers = new ArrayList<>();
         prevContainers.add(this.copy());
-        prevContainers.add(inventoryTracker.getInventoryContainer().copy());
-        final Container prevCursorContainer = inventoryTracker.getHudContainer().copy();
-
-        final int bedrockSlot = this.bedrockSlot(javaSlot);
+        if (destination == playerInventory) {
+            prevContainers.add(playerInventory.copy());
+        }
+        final Container prevCursorContainer = cursor.copy();
 
         final List<ItemStackRequestAction> actions = new ArrayList<>();
         actions.add(new ItemStackRequestAction.CraftRecipeAction(craftingDataStorage.networkId(), 1));
@@ -141,7 +151,7 @@ public class SmithingContainer extends Container {
                 new ItemStackRequestSlotInfo(
                         this.getFullContainerName(TEMPLATE_SLOT),
                         (byte) TEMPLATE_SLOT,
-                        this.getItem(TEMPLATE_SLOT).netId()
+                        this.getItem(TEMPLATE_SLOT).netIdOrZero()
                 )
         ));
         actions.add(new ItemStackRequestAction.ConsumeAction(
@@ -149,7 +159,7 @@ public class SmithingContainer extends Container {
                 new ItemStackRequestSlotInfo(
                         this.getFullContainerName(INPUT_SLOT),
                         (byte) INPUT_SLOT,
-                        this.getItem(INPUT_SLOT).netId()
+                        this.getItem(INPUT_SLOT).netIdOrZero()
                 )
         ));
         actions.add(new ItemStackRequestAction.ConsumeAction(
@@ -157,24 +167,23 @@ public class SmithingContainer extends Container {
                 new ItemStackRequestSlotInfo(
                         this.getFullContainerName(MATERIAL_SLOT),
                         (byte) MATERIAL_SLOT,
-                        this.getItem(MATERIAL_SLOT).netId()
+                        this.getItem(MATERIAL_SLOT).netIdOrZero()
                 )
         ));
 
         final int nextRequestId = inventoryRequestTracker.nextRequestId();
-
         actions.add(
                 new ItemStackRequestAction.TakeAction(
-                        1, // Total amount to take
+                        resultItem.amount(),
                         new ItemStackRequestSlotInfo(
-                                this.getFullContainerName(bedrockSlot),
-                                (byte) bedrockSlot,
-                                nextRequestId // TODO
+                                new FullContainerName(ContainerEnumName.CreatedOutputContainer, null),
+                                (byte) RESULT_SLOT,
+                                nextRequestId
                         ),
                         new ItemStackRequestSlotInfo(
-                                new FullContainerName(ContainerEnumName.CursorContainer, null),
-                                (byte) 0,
-                                0 // The stackNetworkId is not known yet
+                                destination.getFullContainerName(destSlot),
+                                (byte) destSlot,
+                                destination.getItem(destSlot).netIdOrZero()
                         )
                 )
         );
@@ -186,39 +195,54 @@ public class SmithingContainer extends Container {
                 TextProcessingEventOrigin.unknown
         );
 
-        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers)); // Store the request to track it later
-        PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[]{request});
+        destination.setItem(destSlot, resultItem.copy());
+        this.setItem(TEMPLATE_SLOT, this.itemAfterRemovingAmount(this.getItem(TEMPLATE_SLOT), 1));
+        this.setItem(INPUT_SLOT, this.itemAfterRemovingAmount(this.getItem(INPUT_SLOT), 1));
+        this.setItem(MATERIAL_SLOT, this.itemAfterRemovingAmount(this.getItem(MATERIAL_SLOT), 1));
 
-        inventoryTracker.getHudContainer().setItem(0, resultItem); // Update cursor to the crafted item
+        final BedrockItem nextPreview = this.resolveResultItem(tracker.getRecipeData(this, "smithing_table"));
+        this.setItem(RESULT_SLOT, nextPreview);
 
-        BedrockItem templateItem = this.getItem(TEMPLATE_SLOT).copy();
-        if (templateItem.amount() - 1 != 0) {
-            templateItem.setAmount(templateItem.amount() - 1);
-        } else {
-            templateItem = BedrockItem.empty();
-        }
-        this.setItem(TEMPLATE_SLOT, templateItem);
+        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers));
+        PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user, new ItemStackRequestInfo[]{request});
 
-        BedrockItem inputItem = this.getItem(INPUT_SLOT).copy();
-        if (inputItem.amount() - 1 != 0) {
-            inputItem.setAmount(inputItem.amount() - 1);
-        } else {
-            inputItem = BedrockItem.empty();
-        }
-        this.setItem(INPUT_SLOT, inputItem);
-
-        BedrockItem materialItem = this.getItem(MATERIAL_SLOT).copy();
-        if (materialItem.amount() - 1 != 0) {
-            materialItem.setAmount(materialItem.amount() - 1);
-        } else {
-            materialItem = BedrockItem.empty();
-        }
-        this.setItem(MATERIAL_SLOT, materialItem);
-
-        PacketFactory.sendJavaContainerSetContent(user, this);
-
-        //TODO: Re-Update the output slot
+        inventoryTracker.resyncJavaInventory();
         return true;
+    }
+
+    private BedrockItem resolveResultItem(final CraftingDataStorage craftingDataStorage) {
+        if (craftingDataStorage == null || !(craftingDataStorage.recipe() instanceof SmithingRecipe smithingRecipe)) {
+            return BedrockItem.empty();
+        }
+        if (craftingDataStorage.type() == RecipeType.SMITHING_TRANSFORM && !smithingRecipe.getResult().isEmpty()) {
+            return smithingRecipe.getResult().copy();
+        }
+        final BedrockItem base = this.getItem(INPUT_SLOT);
+        if (!base.isEmpty()) {
+            final BedrockItem trimmed = base.copy();
+            trimmed.setAmount(1);
+            return trimmed;
+        }
+        return BedrockItem.empty();
+    }
+
+    private void sendOutputSlot(final int revision, final BedrockItem resultItem) {
+        final ItemRewriter itemRewriter = this.user.get(ItemRewriter.class);
+        final PacketWrapper containerSlot = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_SLOT, this.user);
+        containerSlot.write(Types.VAR_INT, (int) this.containerId());
+        containerSlot.write(Types.VAR_INT, revision);
+        containerSlot.write(Types.SHORT, (short) 3);
+        containerSlot.write(VersionedTypes.V26_3.item, itemRewriter.javaItem(resultItem));
+        containerSlot.send(BedrockProtocol.class);
+    }
+
+    private int findEmptySlot(final Container inventory) {
+        for (int slot = 0; slot < inventory.size(); slot++) {
+            if (inventory.getItem(slot).isEmpty()) {
+                return slot;
+            }
+        }
+        return -1;
     }
 
 }

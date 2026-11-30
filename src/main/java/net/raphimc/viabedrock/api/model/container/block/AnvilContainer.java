@@ -33,6 +33,7 @@ import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestInfo;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestSlotInfo;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryRequestStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryRequestTracker;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
@@ -86,74 +87,110 @@ public class AnvilContainer extends Container {
 
     @Override
     public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
-        if (javaSlot == 2) {
-            final InventoryTracker inventoryTracker = user.get(InventoryTracker.class);
-            final InventoryRequestTracker inventoryRequestTracker = user.get(InventoryRequestTracker.class);
-
-            final int requestId = inventoryRequestTracker.nextRequestId();
-
-            final List<Container> prevContainers = new ArrayList<>();
-            prevContainers.add(this.copy());
-            prevContainers.add(inventoryTracker.getInventoryContainer().copy());
-            final Container prevCursorContainer = inventoryTracker.getHudContainer().copy();
-
-            final BedrockItem resultItem = this.getItem(1);
-
-            final List<ItemStackRequestAction> actions = new ArrayList<>();
-            actions.add(new ItemStackRequestAction.CraftRecipeOptionalAction(0, 0)); //TODO: This needs more debugging
-
-            // TODO: Recipe Check
-            if (!this.getItem(2).isEmpty()) {
-                actions.add(new ItemStackRequestAction.ConsumeAction(1, /*Probably needs an algo*/ new ItemStackRequestSlotInfo(
-                        new FullContainerName(ContainerEnumName.AnvilMaterialContainer, null),
-                        (byte) 2,
-                        this.getItem(2).netId()
-                )));
-            }
-
-            actions.add(new ItemStackRequestAction.ConsumeAction(1, new ItemStackRequestSlotInfo(
-                    new FullContainerName(ContainerEnumName.AnvilInputContainer, null),
-                    (byte) 1,
-                    this.getItem(1).netId()
-            )));
-            actions.add(new ItemStackRequestAction.PlaceAction(1, /*Probably needs an algo*/ new ItemStackRequestSlotInfo(
-                    new FullContainerName(ContainerEnumName.CreatedOutputContainer, null),
-                    (byte) 50,
-                    requestId
-            ), new ItemStackRequestSlotInfo(// TODO: Shift click
-                    new FullContainerName(ContainerEnumName.CursorContainer, null),
-                    (byte) 0,
-                    0 // Will be filled by the server
-            )));
-
-            final List<String> filterStrings = new ArrayList<>();
-            TextProcessingEventOrigin origin = TextProcessingEventOrigin.unknown;
-            if (!this.getRenameText().isEmpty()) {
-                filterStrings.add(this.getRenameText());
-                origin = TextProcessingEventOrigin.AnvilText;
-
-                //TODO: Set the renamed item name
-                //resultItem.
-            }
-
-            final ItemStackRequestInfo request = new ItemStackRequestInfo(
-                    requestId,
-                    actions,
-                    filterStrings,
-                    origin
-            );
-
-            this.setItem(1, BedrockItem.empty()); // Clear the input item
-            this.setItem(2, BedrockItem.empty()); // Clear the material item (TODO: May need an algo)
-            inventoryTracker.getHudContainer().setItem(0, resultItem);
-
-            inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers)); // Store the request to track it later
-            PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[]{request});
-        } else {
+        if (javaSlot != 2) {
+            return super.handleClick(revision, javaSlot, button, action);
+        }
+        if ((action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE)
+            || !this.user.get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
             return false;
         }
 
-        return super.handleClick(revision, javaSlot, button, action);
+        final BedrockItem inputItem = this.getItem(1);
+        final BedrockItem materialItem = this.getItem(2);
+        if (inputItem.isEmpty()) {
+            return false;
+        }
+        final InventoryTracker inventoryTracker = this.user.get(InventoryTracker.class);
+        final InventoryRequestTracker inventoryRequestTracker = this.user.get(InventoryRequestTracker.class);
+        final Container cursor = inventoryTracker.getHudContainer();
+        final Container playerInventory = inventoryTracker.getInventoryContainer();
+        final Container destination;
+        final int destSlot;
+        if (action == ContainerInput.QUICK_MOVE) {
+            destination = playerInventory;
+            destSlot = this.findEmptySlot(playerInventory);
+            if (destSlot < 0) {
+                return false;
+            }
+        } else {
+            if (!cursor.getItem(0).isEmpty()) {
+                return false;
+            }
+            destination = cursor;
+            destSlot = 0;
+        }
+
+        final int requestId = inventoryRequestTracker.nextRequestId();
+        final List<Container> prevContainers = new ArrayList<>();
+        prevContainers.add(this.copy());
+        if (destination == playerInventory) {
+            prevContainers.add(playerInventory.copy());
+        }
+        final Container prevCursorContainer = cursor.copy();
+
+        final List<String> filterStrings = new ArrayList<>();
+        TextProcessingEventOrigin origin = TextProcessingEventOrigin.unknown;
+        final int filterIndex;
+        if (!this.renameText.isEmpty()) {
+            filterStrings.add(this.renameText);
+            origin = TextProcessingEventOrigin.AnvilText;
+            filterIndex = 0;
+        } else {
+            filterIndex = -1;
+        }
+
+        final List<ItemStackRequestAction> actions = new ArrayList<>();
+        actions.add(new ItemStackRequestAction.CraftRecipeOptionalAction(0, filterIndex));
+        actions.add(new ItemStackRequestAction.ConsumeAction(inputItem.amount(), new ItemStackRequestSlotInfo(
+                new FullContainerName(ContainerEnumName.AnvilInputContainer, null),
+                (byte) 1,
+                inputItem.netIdOrZero()
+        )));
+        if (!materialItem.isEmpty()) {
+            actions.add(new ItemStackRequestAction.ConsumeAction(1, new ItemStackRequestSlotInfo(
+                    new FullContainerName(ContainerEnumName.AnvilMaterialContainer, null),
+                    (byte) 2,
+                    materialItem.netIdOrZero()
+            )));
+        }
+        actions.add(new ItemStackRequestAction.TakeAction(inputItem.amount(), new ItemStackRequestSlotInfo(
+                new FullContainerName(ContainerEnumName.CreatedOutputContainer, null),
+                (byte) 50,
+                requestId
+        ), new ItemStackRequestSlotInfo(
+                destination.getFullContainerName(destSlot),
+                (byte) destSlot,
+                destination.getItem(destSlot).netIdOrZero()
+        )));
+
+        final ItemStackRequestInfo request = new ItemStackRequestInfo(
+                requestId,
+                actions,
+                filterStrings,
+                origin
+        );
+
+        final BedrockItem resultItem = inputItem.copy();
+        this.setItem(1, BedrockItem.empty());
+        if (!materialItem.isEmpty()) {
+            this.setItem(2, this.itemAfterRemovingAmount(materialItem, 1));
+        }
+        this.setItem(50, BedrockItem.empty());
+        destination.setItem(destSlot, resultItem);
+
+        inventoryRequestTracker.addRequest(new InventoryRequestStorage(request, revision, prevCursorContainer, prevContainers));
+        PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user, new ItemStackRequestInfo[]{request});
+        inventoryTracker.resyncJavaInventory();
+        return true;
+    }
+
+    private int findEmptySlot(final Container inventory) {
+        for (int slot = 0; slot < inventory.size(); slot++) {
+            if (inventory.getItem(slot).isEmpty()) {
+                return slot;
+            }
+        }
+        return -1;
     }
 
     public String getRenameText() {
@@ -161,7 +198,7 @@ public class AnvilContainer extends Container {
     }
 
     public void setRenameText(final String renameText) {
-        this.renameText = renameText;
+        this.renameText = renameText == null ? "" : renameText;
     }
 
 }

@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.protocol.packet;
 
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.nbt.tag.Tag;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.*;
 import com.viaversion.viaversion.api.minecraft.blockentity.BlockEntity;
 import com.viaversion.viaversion.api.minecraft.chunks.ChunkSection;
@@ -28,9 +29,10 @@ import com.viaversion.viaversion.api.protocol.remapper.PacketHandler;
 import com.viaversion.viaversion.api.protocol.remapper.PacketHandlers;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.libs.fastutil.ints.IntObjectPair;
+import com.viaversion.viaversion.protocol.packet.PacketWrapperImpl;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
-import com.viaversion.viaversion.util.MathUtil;
+import com.viaversion.viaversion.util.Key;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import net.raphimc.viabedrock.ViaBedrock;
@@ -41,6 +43,7 @@ import net.raphimc.viabedrock.api.chunk.datapalette.BedrockBiomeArray;
 import net.raphimc.viabedrock.api.chunk.datapalette.BedrockDataPalette;
 import net.raphimc.viabedrock.api.chunk.section.BedrockChunkSection;
 import net.raphimc.viabedrock.api.chunk.section.BedrockChunkSectionImpl;
+import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -53,11 +56,14 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SubChunkPack
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SubChunkPacketPayload_SubChunkRequestResult;
 import net.raphimc.viabedrock.protocol.data.enums.java.Relative;
 import net.raphimc.viabedrock.protocol.data.enums.java.RespawnKeepFlag;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.BossEventOperationType;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
 import net.raphimc.viabedrock.protocol.model.BlockChangeEntry;
 import net.raphimc.viabedrock.protocol.model.Position3f;
+import net.raphimc.viabedrock.protocol.rewriter.blockentity.BellBlockEntityRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.BlockEntityRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
+import net.raphimc.viabedrock.protocol.rewriter.blockentity.PistonBlockEntityRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.blockentity.SignBlockEntityRewriter;
 import net.raphimc.viabedrock.protocol.storage.*;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
@@ -67,6 +73,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 
@@ -83,6 +90,7 @@ public final class WorldPackets {
             return;
         }
 
+        final boolean removedJukebox = layer == 0 && isJukebox(chunkTracker.getJavaBlockState(position));
         final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(position, layer, blockState);
         if (remappedBlock == null) {
             wrapper.cancel();
@@ -90,6 +98,11 @@ public final class WorldPackets {
         }
 
         wrapper.write(Types.VAR_INT, remappedBlock.keyInt()); // block state
+        if (removedJukebox && !isJukebox(remappedBlock.keyInt())) {
+            WorldEffectPackets.stopJukeboxSong(wrapper.user(), position);
+        }
+        chunkTracker.sendUpperDoorUpdates(List.of(position));
+        chunkTracker.observeBlockUpdates(List.of(position));
 
         if (remappedBlock.value() != null) {
             wrapper.send(BedrockProtocol.class);
@@ -97,6 +110,137 @@ public final class WorldPackets {
             PacketFactory.sendJavaBlockEntityData(wrapper.user(), position, remappedBlock.value());
         }
     };
+
+    private static final PacketHandler LEVEL_CHUNK_HANDLER = wrapper -> {
+        wrapper.cancel();
+        final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
+        final GameSessionStorage gameSession = wrapper.user().get(GameSessionStorage.class);
+        final ByteBuf input = wrapper instanceof PacketWrapperImpl impl ? impl.getInputBuffer() : null;
+        final int packetStart = input != null ? input.readerIndex() : 0;
+
+        final int chunkX = wrapper.read(BedrockTypes.VAR_INT); // chunk x
+        final int chunkZ = wrapper.read(BedrockTypes.VAR_INT); // chunk z
+        final Dimension dimension = Dimension.getByValue(wrapper.read(BedrockTypes.VAR_INT)); // dimension
+        if (dimension != chunkTracker.getDimension()) {
+            return;
+        }
+        if (!chunkTracker.isInLoadDistance(chunkX, chunkZ) && input != null) {
+            final byte[] packet = new byte[input.writerIndex() - packetStart];
+            input.getBytes(packetStart, packet);
+            chunkTracker.keepChunkAheadOfCenter(chunkX, chunkZ, packet);
+            return;
+        }
+        final int sectionCount = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // sub chunk count
+        final boolean requestSubChunks = wrapper.read(Types.BOOLEAN); // has client request limit
+
+        final int startY = chunkTracker.getMinY() >> 4;
+        final int endY = chunkTracker.getMaxY() >> 4;
+        int requestSectionCount = 0;
+        if (requestSubChunks) {
+            final int subChunkLimit = wrapper.read(BedrockTypes.VAR_INT); // client request limit
+            requestSectionCount = subChunkLimit < 0 ? endY - startY : Math.min(subChunkLimit, endY - startY);
+        }
+
+        final BedrockChunk previousChunk = chunkTracker.getChunk(chunkX, chunkZ);
+        if (previousChunk != null) {
+            chunkTracker.unloadChunk(new ChunkPosition(chunkX, chunkZ));
+        }
+
+        final BedrockChunk chunk = chunkTracker.createChunk(chunkX, chunkZ, requestSubChunks ? Math.max(requestSectionCount, sectionCount) : sectionCount);
+        if (chunk == null) {
+            return;
+        }
+        chunk.setRequestSubChunks(requestSubChunks);
+
+        final int fRequestSectionCount = requestSectionCount;
+        final Consumer<byte[]> dataConsumer = combinedData -> {
+            try {
+                if (chunkTracker.getChunk(chunkX, chunkZ) != chunk) {
+                    return;
+                }
+                if (fRequestSectionCount > sectionCount) {
+                    chunkTracker.requestSubChunks(chunkX, chunkZ, startY + sectionCount, Math.min(startY + fRequestSectionCount, endY));
+                }
+                final ByteBuf dataBuf = Unpooled.wrappedBuffer(combinedData);
+
+                final BedrockChunkSection[] sections = chunk.getSections();
+                final List<BlockEntity> blockEntities = chunk.blockEntities();
+                try {
+                    for (int i = 0; i < sectionCount; i++) {
+                        sections[i].mergeWith(chunkTracker.handleBlockPalette(BedrockTypes.CHUNK_SECTION.read(dataBuf))); // chunk section
+                        sections[i].applyPendingBlockUpdates(chunkTracker.bedrockAirId());
+                    }
+                    if (gameSession.getBedrockVanillaVersion().isLowerThan("1.18.0")) {
+                        final byte[] biomeData = new byte[256];
+                        dataBuf.readBytes(biomeData);
+                        for (ChunkSection section : sections) {
+                            section.addPalette(PaletteType.BIOMES, new BedrockBiomeArray(biomeData));
+                        }
+                    } else {
+                        for (int i = 0; i < sections.length; i++) {
+                            BedrockDataPalette biomePalette = BedrockTypes.RUNTIME_DATA_PALETTE.read(dataBuf); // biome palette
+                            if (biomePalette == null) {
+                                if (i == 0) {
+                                    throw new RuntimeException("First biome palette can not point to previous biome palette");
+                                }
+                                biomePalette = ((BedrockDataPalette) sections[i - 1].palette(PaletteType.BIOMES)).copy();
+                            }
+                            sections[i].addPalette(PaletteType.BIOMES, biomePalette);
+                        }
+                    }
+
+                    dataBuf.skipBytes(1); // border blocks
+                    while (dataBuf.isReadable()) {
+                        final Tag tag = BedrockTypes.NETWORK_TAG.read(dataBuf); // block entity tag
+                        if (tag instanceof CompoundTag) { // Ignore non-compound tags
+                            blockEntities.add(new BedrockBlockEntity((CompoundTag) tag));
+                        }
+                    }
+                } catch (final IndexOutOfBoundsException ignored) {
+                    // Bedrock client stops reading at whatever point and loads whatever it has read successfully
+                } catch (final Throwable e) {
+                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Error reading chunk data", e);
+                }
+
+                if (!chunk.isRequestSubChunks() || fRequestSectionCount == 0) {
+                    chunkTracker.sendChunk(chunkX, chunkZ);
+                }
+            } catch (final Throwable e) {
+                throw new RuntimeException("Error handling chunk data", e);
+            }
+        };
+
+        final boolean cachingEnabled = wrapper.read(Types.BOOLEAN); // caching enabled
+        final Long[] blobs = wrapper.read(BedrockTypes.LONG_ARRAY); // blob ids (always present in 1.26.40)
+        final byte[] data = wrapper.read(BedrockTypes.BYTE_ARRAY); // data
+        wrapper.read(Types.BOOLEAN); // biome update
+        if (cachingEnabled) {
+            final int expectedLength = requestSubChunks ? 1 : sectionCount + 1;
+            if (blobs.length != expectedLength) {
+                throw new IllegalStateException("Invalid blob count: " + blobs.length + " (expected " + expectedLength + ")");
+            }
+            wrapper.user().get(BlobCache.class).getBlob(blobs).thenAccept(blob -> {
+                final byte[] combinedData = new byte[data.length + blob.length];
+                System.arraycopy(blob, 0, combinedData, 0, blob.length);
+                System.arraycopy(data, 0, combinedData, blob.length, data.length);
+                dataConsumer.accept(combinedData);
+            });
+        } else {
+            if (blobs.length != 0) {
+                throw new IllegalStateException("Received blob ids while chunk caching is disabled");
+            }
+            dataConsumer.accept(data);
+        }
+    };
+
+    public static void replayLevelChunk(final UserConnection user, final byte[] packet) throws Exception {
+        final ByteBuf buf = Unpooled.wrappedBuffer(packet);
+        try {
+            LEVEL_CHUNK_HANDLER.handle(PacketWrapper.create(ClientboundBedrockPackets.LEVEL_CHUNK, buf, user));
+        } finally {
+            buf.release();
+        }
+    }
 
     public static void register(final BedrockProtocol protocol) {
         protocol.registerClientbound(ClientboundBedrockPackets.SET_SPAWN_POSITION, ClientboundPackets26_3.SET_DEFAULT_SPAWN_POSITION, wrapper -> {
@@ -148,11 +292,19 @@ public final class WorldPackets {
             final EntityTracker oldEntityTracker = wrapper.user().get(EntityTracker.class);
             final ClientPlayerEntity clientPlayer = oldEntityTracker.getClientPlayer();
             oldEntityTracker.prepareForRespawn();
+            for (UUID bossUuid : wrapper.user().get(ScoreboardTracker.class).drainVirtualBossBars()) {
+                final PacketWrapper removeBoss = PacketWrapper.create(ClientboundPackets26_3.BOSS_EVENT, wrapper.user());
+                removeBoss.write(Types.UUID, bossUuid);
+                removeBoss.write(Types.VAR_INT, BossEventOperationType.REMOVE.ordinal());
+                removeBoss.send(BedrockProtocol.class);
+            }
             final EntityTracker newEntityTracker = new EntityTracker(wrapper.user());
             newEntityTracker.addEntity(clientPlayer);
             wrapper.user().put(newEntityTracker);
 
-            PacketFactory.sendBedrockLoadingScreen(wrapper.user(), ServerboundLoadingScreenPacketType.StartLoadingScreen, loadingScreenId);
+            if (loadingScreenId != null) {
+                PacketFactory.sendBedrockLoadingScreen(wrapper.user(), ServerboundLoadingScreenPacketType.StartLoadingScreen, loadingScreenId);
+            }
             clientPlayer.setPosition(new Position3f(position.x(), position.y() + clientPlayer.eyeOffset(), position.z()));
             clientPlayer.setDimensionChangeInfo(new ClientPlayerEntity.DimensionChangeInfo(loadingScreenId));
             if (inventoryTracker.isContainerOpen()) {
@@ -169,7 +321,7 @@ public final class WorldPackets {
             wrapper.write(Types.OPTIONAL_VAR_INT, null); // previous game mode
             wrapper.write(Types.BOOLEAN, false); // is debug
             wrapper.write(Types.BOOLEAN, gameSession.isFlatGenerator()); // is flat
-            wrapper.write(Types.OPTIONAL_GLOBAL_POSITION, null); // last death position
+            wrapper.write(Types.OPTIONAL_GLOBAL_POSITION, clientPlayer.lastDeathLocation()); // last death position
             wrapper.write(Types.VAR_INT, 0); // portal cooldown
             wrapper.write(Types.VAR_INT, 64); // sea level
             wrapper.write(Types.BYTE, (byte) (RespawnKeepFlag.ATTRIBUTE_MODIFIERS.getBit() | RespawnKeepFlag.ENTITY_DATA.getBit())); // keep data mask
@@ -194,119 +346,7 @@ public final class WorldPackets {
             PacketFactory.sendJavaContainerSetContent(wrapper.user(), inventoryTracker.getInventoryContainer()); // Java client always resets inventory on respawn. Resend it
             inventoryTracker.getInventoryContainer().sendSelectedHotbarSlotToClient(); // Java client always resets selected hotbar slot on respawn. Resend it
         });
-        protocol.registerClientbound(ClientboundBedrockPackets.LEVEL_CHUNK, null, wrapper -> {
-            wrapper.cancel();
-            final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
-            final GameSessionStorage gameSession = wrapper.user().get(GameSessionStorage.class);
-
-            final int chunkX = wrapper.read(BedrockTypes.VAR_INT); // chunk x
-            final int chunkZ = wrapper.read(BedrockTypes.VAR_INT); // chunk z
-            final Dimension dimension = Dimension.getByValue(wrapper.read(BedrockTypes.VAR_INT)); // dimension
-            if (dimension != chunkTracker.getDimension()) {
-                return;
-            }
-            final int sectionCount = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // sub chunk count
-            final boolean requestSubChunks = wrapper.read(Types.BOOLEAN); // has client request limit
-
-            final int startY = chunkTracker.getMinY() >> 4;
-            final int endY = chunkTracker.getMaxY() >> 4;
-            int requestSectionCount = 0;
-            if (requestSubChunks) {
-                final int subChunkLimit = wrapper.read(BedrockTypes.VAR_INT); // client request limit
-                requestSectionCount = subChunkLimit < 0 ? endY - startY : subChunkLimit + 1;
-            }
-
-            final BedrockChunk previousChunk = chunkTracker.getChunk(chunkX, chunkZ);
-            if (previousChunk != null) {
-                chunkTracker.unloadChunk(new ChunkPosition(chunkX, chunkZ));
-                if (previousChunk.isRequestSubChunks()) {
-                    requestSectionCount = endY - startY;
-                }
-            }
-
-            final BedrockChunk chunk = chunkTracker.createChunk(chunkX, chunkZ, requestSubChunks ? requestSectionCount : sectionCount);
-            if (chunk == null) {
-                return;
-            }
-            chunk.setRequestSubChunks(requestSubChunks);
-
-            final int fRequestSectionCount = requestSectionCount;
-            final Consumer<byte[]> dataConsumer = combinedData -> {
-                try {
-                    if (fRequestSectionCount > 0) {
-                        chunkTracker.requestSubChunks(chunkX, chunkZ, startY, MathUtil.clamp(startY + fRequestSectionCount, startY + 1, endY));
-                    }
-                    final ByteBuf dataBuf = Unpooled.wrappedBuffer(combinedData);
-
-                    final BedrockChunkSection[] sections = chunk.getSections();
-                    final List<BlockEntity> blockEntities = chunk.blockEntities();
-                    try {
-                        for (int i = 0; i < sectionCount; i++) {
-                            sections[i].mergeWith(chunkTracker.handleBlockPalette(BedrockTypes.CHUNK_SECTION.read(dataBuf))); // chunk section
-                            sections[i].applyPendingBlockUpdates(chunkTracker.bedrockAirId());
-                        }
-                        if (gameSession.getBedrockVanillaVersion().isLowerThan("1.18.0")) {
-                            final byte[] biomeData = new byte[256];
-                            dataBuf.readBytes(biomeData);
-                            for (ChunkSection section : sections) {
-                                section.addPalette(PaletteType.BIOMES, new BedrockBiomeArray(biomeData));
-                            }
-                        } else {
-                            for (int i = 0; i < sections.length; i++) {
-                                BedrockDataPalette biomePalette = BedrockTypes.RUNTIME_DATA_PALETTE.read(dataBuf); // biome palette
-                                if (biomePalette == null) {
-                                    if (i == 0) {
-                                        throw new RuntimeException("First biome palette can not point to previous biome palette");
-                                    }
-                                    biomePalette = ((BedrockDataPalette) sections[i - 1].palette(PaletteType.BIOMES)).copy();
-                                }
-                                sections[i].addPalette(PaletteType.BIOMES, biomePalette);
-                            }
-                        }
-
-                        dataBuf.skipBytes(1); // border blocks
-                        while (dataBuf.isReadable()) {
-                            final Tag tag = BedrockTypes.NETWORK_TAG.read(dataBuf); // block entity tag
-                            if (tag instanceof CompoundTag) { // Ignore non-compound tags
-                                blockEntities.add(new BedrockBlockEntity((CompoundTag) tag));
-                            }
-                        }
-                    } catch (final IndexOutOfBoundsException ignored) {
-                        // Bedrock client stops reading at whatever point and loads whatever it has read successfully
-                    } catch (final Throwable e) {
-                        ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Error reading chunk data", e);
-                    }
-
-                    if (!chunk.isRequestSubChunks()) {
-                        chunkTracker.sendChunk(chunkX, chunkZ);
-                    }
-                } catch (final Throwable e) {
-                    throw new RuntimeException("Error handling chunk data", e);
-                }
-            };
-
-            final boolean cachingEnabled = wrapper.read(Types.BOOLEAN); // caching enabled
-            final Long[] blobs = wrapper.read(BedrockTypes.LONG_ARRAY); // blob ids (always present in 1.26.40)
-            final byte[] data = wrapper.read(BedrockTypes.BYTE_ARRAY); // data
-            wrapper.read(Types.BOOLEAN); // biome update
-            if (cachingEnabled) {
-                final int expectedLength = requestSubChunks ? 1 : sectionCount + 1;
-                if (blobs.length != expectedLength) {
-                    throw new IllegalStateException("Invalid blob count: " + blobs.length + " (expected " + expectedLength + ")");
-                }
-                wrapper.user().get(BlobCache.class).getBlob(blobs).thenAccept(blob -> {
-                    final byte[] combinedData = new byte[data.length + blob.length];
-                    System.arraycopy(blob, 0, combinedData, 0, blob.length);
-                    System.arraycopy(data, 0, combinedData, blob.length, data.length);
-                    dataConsumer.accept(combinedData);
-                });
-            } else {
-                if (blobs.length != 0) {
-                    throw new IllegalStateException("Received blob ids while chunk caching is disabled");
-                }
-                dataConsumer.accept(data);
-            }
-        });
+        protocol.registerClientbound(ClientboundBedrockPackets.LEVEL_CHUNK, null, LEVEL_CHUNK_HANDLER);
         protocol.registerClientbound(ClientboundBedrockPackets.SUB_CHUNK, null, wrapper -> {
             wrapper.cancel();
             final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
@@ -366,7 +406,7 @@ public final class WorldPackets {
                             }
                         } else {
                             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received sub chunk with result " + result);
-                            chunkTracker.requestSubChunk(absolute.x(), absolute.y(), absolute.z());
+                            chunkTracker.retrySubChunk(absolute.x(), absolute.y(), absolute.z());
                         }
                     } catch (final Throwable e) {
                         throw new RuntimeException("Error handling sub chunk data", e);
@@ -423,12 +463,18 @@ public final class WorldPackets {
 
             final Map<BlockPosition, List<BlockChangeRecord>> blockChanges = new HashMap<>();
             final Map<BlockPosition, BlockEntity> blockEntities = new HashMap<>();
+            final List<BlockPosition> changedPositions = new ArrayList<>();
             for (int layer = 0; layer < blockUpdatesArray.length; layer++) {
                 for (BlockChangeEntry entry : blockUpdatesArray[layer]) {
+                    final boolean removedJukebox = layer == 0 && isJukebox(chunkTracker.getJavaBlockState(entry.position()));
                     final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(entry.position(), layer, entry.blockState());
                     if (remappedBlock == null) {
                         continue;
                     }
+                    if (removedJukebox && !isJukebox(remappedBlock.keyInt())) {
+                        WorldEffectPackets.stopJukeboxSong(wrapper.user(), entry.position());
+                    }
+                    changedPositions.add(entry.position());
                     if (remappedBlock.value() != null) {
                         blockEntities.put(entry.position(), remappedBlock.value());
                     }
@@ -452,6 +498,8 @@ public final class WorldPackets {
             for (Map.Entry<BlockPosition, BlockEntity> entry : blockEntities.entrySet()) {
                 PacketFactory.sendJavaBlockEntityData(wrapper.user(), entry.getKey(), entry.getValue());
             }
+            chunkTracker.sendUpperDoorUpdates(changedPositions);
+            chunkTracker.observeBlockUpdates(changedPositions);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.BLOCK_ENTITY_DATA, ClientboundPackets26_3.BLOCK_ENTITY_DATA, new PacketHandlers() {
             @Override
@@ -466,13 +514,17 @@ public final class WorldPackets {
 
                     final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
                     final BedrockBlockEntity bedrockBlockEntity = new BedrockBlockEntity(wrapper.get(Types.BLOCK_POSITION1_14, 0), (CompoundTag) tag);
+                    final BedrockBlockEntity previousBlockEntity = chunkTracker.getBlockEntity(bedrockBlockEntity.position());
                     chunkTracker.addBlockEntity(bedrockBlockEntity);
+                    wrapper.user().get(EntityTracker.class).updateItemFrame(bedrockBlockEntity.position(), bedrockBlockEntity);
 
                     final BlockEntity javaBlockEntity = BlockEntityRewriter.toJava(wrapper.user(), chunkTracker.getBlockState(bedrockBlockEntity.position()), bedrockBlockEntity);
                     if (javaBlockEntity instanceof BlockEntityWithBlockState blockEntityWithBlockState) {
                         PacketFactory.sendJavaBlockUpdate(wrapper.user(), bedrockBlockEntity.position(), blockEntityWithBlockState.blockState());
                     }
 
+                    PistonBlockEntityRewriter.sendAnimationUpdates(wrapper.user(), bedrockBlockEntity);
+                    BellBlockEntityRewriter.sendRing(wrapper.user(), previousBlockEntity, bedrockBlockEntity);
                     if (javaBlockEntity != null && javaBlockEntity.tag() != null) {
                         wrapper.write(Types.VAR_INT, javaBlockEntity.typeId()); // type
                         wrapper.write(Types.COMPOUND_TAG, javaBlockEntity.tag()); // block entity tag
@@ -506,7 +558,10 @@ public final class WorldPackets {
             @Override
             public void register() {
                 map(BedrockTypes.VAR_INT, Types.VAR_INT); // radius
-                handler(wrapper -> wrapper.user().get(ChunkTracker.class).setRadius(wrapper.get(Types.VAR_INT, 0)));
+                handler(wrapper -> {
+                    wrapper.user().get(ChunkRadiusNegotiation.class).acknowledge();
+                    wrapper.user().get(ChunkTracker.class).setRadius(wrapper.get(Types.VAR_INT, 0));
+                });
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.SET_TIME, ClientboundPackets26_3.SET_TIME, wrapper -> {
@@ -552,6 +607,11 @@ public final class WorldPackets {
             wrapper.write(BedrockTypes.BLOCK_POSITION, position); // position
             wrapper.write(BedrockTypes.NETWORK_TAG, signTag.copy()); // block entity tag
         });
+    }
+
+    static boolean isJukebox(final int javaBlockState) {
+        final BlockState state = BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(javaBlockState);
+        return state != null && Key.stripMinecraftNamespace(state.identifier()).equals("jukebox");
     }
 
     static long packSectionPosition(final BlockPosition section) {

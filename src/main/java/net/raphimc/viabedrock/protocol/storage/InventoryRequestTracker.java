@@ -20,8 +20,14 @@ package net.raphimc.viabedrock.protocol.storage;
 import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
 import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectOpenHashMap;
+import com.viaversion.viaversion.libs.fastutil.objects.ObjectIterator;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.CraftingGrid;
+import net.raphimc.viabedrock.api.model.container.block.CraftingTableContainer;
+import net.raphimc.viabedrock.api.model.container.dynamic.BundleContainer;
+import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ComplexInventoryTransaction_Type;
@@ -38,16 +44,20 @@ import net.raphimc.viabedrock.protocol.rewriter.InventoryTransactionRewriter;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 public class InventoryRequestTracker extends StoredObject {
 
     private final Int2ObjectOpenHashMap<List<SlotChange>> requests = new Int2ObjectOpenHashMap<>();
     private final Queue<Runnable> queuedClicks = new ArrayDeque<>();
+    private final Map<UUID, Integer> multiRecipes = new HashMap<>();
     private int requestIdCounter = -1;
     private boolean predicting;
 
@@ -108,12 +118,20 @@ public class InventoryRequestTracker extends StoredObject {
         this.recordChanges(changes, inventory.getHudContainer(), info.prevCursorContainer());
         recorded.add(inventory.getHudContainer());
         for (Container snapshot : info.prevContainers()) {
-            final Container live = inventory.getContainerClientbound(snapshot.containerId(), null, null);
+            final Container live = resolveLiveContainer(inventory, snapshot);
             if (live != null && recorded.add(live)) {
                 this.recordChanges(changes, live, snapshot);
             }
         }
         return changes;
+    }
+
+    private static Container resolveLiveContainer(final InventoryTracker inventory, final Container snapshot) {
+        if (snapshot instanceof BundleContainer bundle) {
+            return inventory.getDynamicContainer(bundle.getFullContainerName(0));
+        }
+        final Container live = inventory.getContainerClientbound(snapshot.containerId(), null, null);
+        return live instanceof InventoryContainer ? inventory.getInventoryContainer() : live;
     }
 
     private void recordChanges(final List<SlotChange> changes, final Container live, final Container snapshot) {
@@ -130,6 +148,10 @@ public class InventoryRequestTracker extends StoredObject {
         return this.requests.containsKey(requestId);
     }
 
+    public boolean hasQueuedClicks() {
+        return !this.queuedClicks.isEmpty();
+    }
+
     public void finishRequest(final int requestId, final boolean accepted) {
         final List<SlotChange> changes = this.requests.remove(requestId);
         if (changes == null) {
@@ -138,17 +160,66 @@ public class InventoryRequestTracker extends StoredObject {
         if (!accepted) {
             this.queuedClicks.clear();
             final InventoryTracker inventory = this.user().get(InventoryTracker.class);
+            boolean hudRolledBack = false;
+            boolean workbenchRolledBack = false;
             for (SlotChange change : changes) {
-                if (inventory.getContainerClientbound(change.container.containerId(), null, null) == change.container
-                    && change.container.getStoredItem(change.slot) == change.predicted) {
+                final Container live = resolveLiveContainer(inventory, change.container);
+                if (live == change.container && change.container.getStoredItem(change.slot) == change.predicted) {
                     change.container.setStoredItem(change.slot, change.before);
+                    hudRolledBack |= change.container == inventory.getHudContainer();
+                    workbenchRolledBack |= change.container instanceof CraftingTableContainer;
                 }
             }
+            if (hudRolledBack) {
+                CraftingGrid.refreshPreview(this.user(), inventory.getHudContainer());
+            }
+            if (workbenchRolledBack && inventory.getCurrentContainer() instanceof CraftingTableContainer craftingTable) {
+                CraftingGrid.refreshPreview(this.user(), craftingTable);
+            }
             inventory.resyncJavaInventory();
+        }
+        final Container current = this.user().get(InventoryTracker.class).getCurrentContainer();
+        if (current != null) {
+            current.onRequestResponse(requestId, accepted);
         }
         while (this.requests.isEmpty() && !this.queuedClicks.isEmpty()) {
             this.runClick(this.queuedClicks.remove());
         }
+    }
+
+    public void onServerContainerClosed(final Container closedContainer) {
+        this.queuedClicks.clear();
+        if (closedContainer == null || closedContainer instanceof InventoryContainer) {
+            return;
+        }
+        final ObjectIterator<Int2ObjectMap.Entry<List<SlotChange>>> iterator = this.requests.int2ObjectEntrySet().iterator();
+        while (iterator.hasNext()) {
+            final Int2ObjectMap.Entry<List<SlotChange>> entry = iterator.next();
+            boolean belongsToClosed = false;
+            for (SlotChange change : entry.getValue()) {
+                if (change.container == closedContainer) {
+                    belongsToClosed = true;
+                    break;
+                }
+            }
+            if (belongsToClosed) {
+                iterator.remove();
+            }
+        }
+    }
+
+    public void clearMultiRecipes() {
+        this.multiRecipes.clear();
+    }
+
+    public void putMultiRecipe(final UUID recipeId, final int networkId) {
+        if (recipeId != null) {
+            this.multiRecipes.put(recipeId, networkId);
+        }
+    }
+
+    public Integer getMultiRecipeNetworkId(final UUID recipeId) {
+        return recipeId == null ? null : this.multiRecipes.get(recipeId);
     }
 
     public void queueClick(final Runnable click) {

@@ -21,6 +21,7 @@ import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.nbt.tag.IntTag;
+import com.viaversion.nbt.tag.NumberTag;
 import com.viaversion.nbt.tag.StringTag;
 import com.viaversion.nbt.tag.Tag;
 import com.viaversion.viaversion.api.Via;
@@ -30,6 +31,7 @@ import com.viaversion.viaversion.api.minecraft.data.StructuredDataContainer;
 import com.viaversion.viaversion.api.minecraft.data.StructuredDataKey;
 import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.api.minecraft.item.StructuredItem;
+import com.viaversion.viaversion.api.minecraft.item.data.LodestoneTracker;
 import com.viaversion.viaversion.api.type.OptionalType;
 import com.viaversion.viaversion.api.type.Type;
 import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
@@ -50,6 +52,8 @@ import net.raphimc.viabedrock.protocol.model.ItemEntry;
 import net.raphimc.viabedrock.protocol.rewriter.item.BundleItemRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.resourcepack.CustomAttachableResourceRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.resourcepack.CustomItemTextureResourceRewriter;
+import net.raphimc.viabedrock.protocol.storage.MapTracker;
+import net.raphimc.viabedrock.protocol.storage.PositionTrackingStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.protocol.types.array.ArrayType;
@@ -142,25 +146,43 @@ public class ItemRewriter extends StoredObject {
         if (blockItemMappings != null) {
             if (bedrockItem.blockRuntimeId() == 0) { // Manually constructed items might not have a valid block state set
                 final IntSortedSet validBlockStates = this.blockItemValidBlockStates.get(bedrockItem.identifier());
-                bedrockItem.setBlockRuntimeId(validBlockStates.firstInt());
+                if (validBlockStates != null && !validBlockStates.isEmpty()) {
+                    bedrockItem.setBlockRuntimeId(validBlockStates.firstInt());
+                }
             }
-            javaItemMapping = blockItemMappings.get(this.user().get(BlockStateRewriter.class).blockState(bedrockItem.blockRuntimeId()));
+            BedrockMappingData.JavaItemMapping mapped = blockItemMappings.get(this.user().get(BlockStateRewriter.class).blockState(bedrockItem.blockRuntimeId()));
+            if (mapped == null && !blockItemMappings.isEmpty()) {
+                mapped = blockItemMappings.values().iterator().next();
+            }
+            javaItemMapping = mapped;
         } else {
             final int meta = bedrockItem.data() & 0xFFFF;
             final String newIdentifier = BedrockProtocol.MAPPINGS.getBedrockItemUpgrader().upgradeMetaItem(identifier, meta);
             if (newIdentifier != null) {
                 final Map<BlockState, BedrockMappingData.JavaItemMapping> newBlockItemMappings = BedrockProtocol.MAPPINGS.getBedrockToJavaBlockItems().get(newIdentifier);
                 if (newBlockItemMappings != null) {
-                    final IntSortedSet validBlockStates = this.blockItemValidBlockStates.get(bedrockItem.identifier());
-                    javaItemMapping = newBlockItemMappings.get(this.user().get(BlockStateRewriter.class).blockState(validBlockStates.firstInt()));
+                    final Integer newItemId = this.items.get(newIdentifier);
+                    final IntSortedSet validBlockStates = newItemId != null ? this.blockItemValidBlockStates.get(newItemId) : this.blockItemValidBlockStates.get(bedrockItem.identifier());
+                    if (validBlockStates != null && !validBlockStates.isEmpty()) {
+                        javaItemMapping = newBlockItemMappings.get(this.user().get(BlockStateRewriter.class).blockState(validBlockStates.firstInt()));
+                    } else if (!newBlockItemMappings.isEmpty()) {
+                        javaItemMapping = newBlockItemMappings.values().iterator().next();
+                    } else {
+                        javaItemMapping = null;
+                    }
                 } else {
-                    javaItemMapping = null;
+                    final Map<Integer, BedrockMappingData.JavaItemMapping> newMetaItemMappings = BedrockProtocol.MAPPINGS.getBedrockToJavaMetaItems().get(newIdentifier);
+                    if (newMetaItemMappings != null) {
+                        javaItemMapping = newMetaItemMappings.getOrDefault(0, newMetaItemMappings.get(null));
+                    } else {
+                        javaItemMapping = null;
+                    }
                 }
             } else {
                 final Map<Integer, BedrockMappingData.JavaItemMapping> metaItemMappings = BedrockProtocol.MAPPINGS.getBedrockToJavaMetaItems().get(identifier);
                 if (metaItemMappings != null) {
                     if (!metaItemMappings.containsKey(meta)) {
-                        if (metaItemMappings.size() != 1 || meta != 0) {
+                        if (metaItemMappings.size() != 1 || !metaItemMappings.containsKey(null)) {
                             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing meta: " + meta + " for item: " + identifier);
                         }
                         javaItemMapping = metaItemMappings.get(null);
@@ -217,7 +239,16 @@ public class ItemRewriter extends StoredObject {
         }
 
         final CompoundTag bedrockTag = bedrockItem.tag();
+        if ("minecraft:lodestone_compass".equals(identifier)) {
+            final Integer handle = PositionTrackingStorage.trackingHandle(bedrockTag);
+            final PositionTrackingStorage tracking = this.user().get(PositionTrackingStorage.class);
+            final LodestoneTracker tracker = handle != null && tracking != null ? tracking.tracker(handle) : new LodestoneTracker(null, true);
+            javaItem.dataContainer().set(StructuredDataKey.LODESTONE_TRACKER, tracker);
+        }
         if (bedrockTag != null) {
+            if ("minecraft:filled_map".equals(identifier) && bedrockTag.get("map_uuid") instanceof NumberTag mapUuid) {
+                javaItem.dataContainer().set(StructuredDataKey.MAP_ID, this.user().get(MapTracker.class).itemJavaId(mapUuid.asLong()));
+            }
             if (bedrockTag.get("display") instanceof CompoundTag display) {
                 if (display.contains("Name")) { // Bedrock client defaults to empty string if the type is wrong
                     javaItem.dataContainer().set(StructuredDataKey.CUSTOM_NAME, TextUtil.stringToNbt(display.getString("Name", "")));
@@ -225,7 +256,7 @@ public class ItemRewriter extends StoredObject {
             }
         }
 
-        ItemDataRewriter.handleItem(this.user(), bedrockItem, bedrockTag, javaItem);
+        ItemDataRewriter.handleItem(this.user(), bedrockItem, identifier, bedrockTag, javaItem);
 
         final String tag = BedrockProtocol.MAPPINGS.getBedrockCustomItemTags().get(identifier);
         if (ITEM_NBT_REWRITERS.containsKey(tag)) {
@@ -236,8 +267,21 @@ public class ItemRewriter extends StoredObject {
     }
 
     public CompoundTag javaItem(final CompoundTag bedrockTag) {
+        final Item javaItem = this.javaItemStack(bedrockTag);
+        if (javaItem == null) {
+            return null;
+        }
         final CompoundTag javaTag = new CompoundTag();
+        final String javaId = BedrockProtocol.MAPPINGS.getJavaItems().inverse().get(javaItem.identifier());
+        javaTag.put("id", new StringTag(javaId));
+        javaTag.put("count", new IntTag(javaItem.amount()));
+        if (javaItem.tag() != null) {
+            javaTag.put("components", javaItem.tag());
+        }
+        return javaTag;
+    }
 
+    public Item javaItemStack(final CompoundTag bedrockTag) {
         if (bedrockTag == null) {
             return null;
         }
@@ -255,7 +299,7 @@ public class ItemRewriter extends StoredObject {
 
         final BedrockItem item = new BedrockItem(
             id,
-            (short) 0,
+            bedrockTag.getShort("Damage"),
             bedrockTag.getByte("Count"),
             bedrockTag.getCompoundTag("tag")
         );
@@ -263,17 +307,7 @@ public class ItemRewriter extends StoredObject {
             return null;
         }
 
-        final Item javaItem = this.javaItem(item);
-
-        final String javaId = BedrockProtocol.MAPPINGS.getJavaItems().inverse().get(javaItem.identifier());
-        javaTag.put("id", new StringTag(javaId));
-
-        javaTag.put("count", new IntTag(javaItem.amount()));
-        if (javaItem.tag() != null) {
-            javaTag.put("components", javaItem.tag());
-        }
-
-        return javaTag;
+        return this.javaItem(item);
     }
 
     public Item[] javaItems(final BedrockItem[] bedrockItems) {

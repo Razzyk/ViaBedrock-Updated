@@ -25,8 +25,10 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.Difficulty;
 import net.raphimc.viabedrock.protocol.storage.BlobCache;
 import net.raphimc.viabedrock.protocol.storage.GameRulesStorage;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 public final class PlayPackets {
@@ -37,6 +39,8 @@ public final class PlayPackets {
             public void register() {
                 map(BedrockTypes.UNSIGNED_VAR_INT, Types.VAR_INT); // difficulty
                 create(Types.BOOLEAN, false); // locked
+                handler(wrapper -> wrapper.user().get(GameSessionStorage.class).setDifficulty(
+                    Difficulty.getByValue(wrapper.get(Types.VAR_INT, 0), Difficulty.Unknown)));
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.CLIENT_CACHE_MISS_RESPONSE, null, wrapper -> {
@@ -63,12 +67,22 @@ public final class PlayPackets {
                     if (wrapper.read(Types.BOOLEAN)) { // Gatherings Configuration
                         wrapper.read(BedrockTypes.UUID); // experienceId
                         wrapper.read(BedrockTypes.STRING); // experienceName
-                        wrapper.read(BedrockTypes.UUID); // worldId
-                        wrapper.read(BedrockTypes.STRING); // worldName
+                        if (wrapper.read(Types.BOOLEAN)) { // has experience world id
+                            wrapper.read(BedrockTypes.UUID); // worldId
+                        }
+                        if (wrapper.read(Types.BOOLEAN)) { // has experience world name
+                            wrapper.read(BedrockTypes.STRING); // worldName
+                        }
                         wrapper.read(BedrockTypes.STRING); // creatorId
-                        wrapper.read(BedrockTypes.UUID); // targetId
-                        wrapper.read(BedrockTypes.STRING); // scenarioId
-                        wrapper.read(BedrockTypes.STRING); // serverId
+                        if (wrapper.read(Types.BOOLEAN)) { // has target id
+                            wrapper.read(BedrockTypes.UUID); // targetId
+                        }
+                        if (wrapper.read(Types.BOOLEAN)) { // has scenario id
+                            wrapper.read(BedrockTypes.STRING); // scenarioId
+                        }
+                        if (wrapper.read(Types.BOOLEAN)) { // has server id
+                            wrapper.read(BedrockTypes.STRING); // serverId
+                        }
                     }
                 });
             }
@@ -78,6 +92,14 @@ public final class PlayPackets {
             wrapper.user().get(GameRulesStorage.class).updateGameRules(wrapper.read(BedrockTypes.GAME_RULE_ARRAY)); // game rules
         });
 
+        protocol.registerServerbound(ServerboundPackets26_3.CHANGE_DIFFICULTY, ServerboundBedrockPackets.SET_DIFFICULTY, wrapper -> {
+            final int difficulty = wrapper.read(Types.VAR_INT);
+            if (difficulty < 0 || difficulty > 3) {
+                wrapper.cancel();
+                return;
+            }
+            wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, difficulty);
+        });
         protocol.registerServerbound(ServerboundPackets26_3.CLIENT_INFORMATION, ServerboundBedrockPackets.REQUEST_CHUNK_RADIUS, MultiStatePackets.CLIENT_SETTINGS_HANDLER);
         protocol.registerServerbound(ServerboundPackets26_3.CUSTOM_PAYLOAD, null, MultiStatePackets.CUSTOM_PAYLOAD_HANDLER);
         protocol.registerServerbound(ServerboundPackets26_3.PING_REQUEST, null, wrapper -> {

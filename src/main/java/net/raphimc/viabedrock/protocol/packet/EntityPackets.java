@@ -22,6 +22,7 @@ import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.nbt.tag.ListTag;
 import com.viaversion.nbt.tag.StringTag;
 import com.viaversion.nbt.tag.Tag;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.Holder;
 import com.viaversion.viaversion.api.minecraft.PaintingVariant;
 import com.viaversion.viaversion.api.minecraft.Vector3d;
@@ -35,8 +36,8 @@ import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
-import net.raphimc.viabedrock.api.model.entity.ArmadilloEntity;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
+import net.raphimc.viabedrock.api.model.entity.PlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.CustomEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.api.model.entity.LivingEntity;
@@ -44,9 +45,7 @@ import net.raphimc.viabedrock.api.model.entity.properties.EntityProperty;
 import net.raphimc.viabedrock.api.model.entity.properties.EntityPropertyList;
 import net.raphimc.viabedrock.api.resourcepack.definition.EntityDefinitions;
 import net.raphimc.viabedrock.api.util.MathUtil;
-import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.api.util.RegistryUtil;
-import net.raphimc.viabedrock.api.util.TextUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.Direction;
@@ -61,6 +60,7 @@ import net.raphimc.viabedrock.protocol.model.*;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.EntityPropertyTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
@@ -74,6 +74,26 @@ public final class EntityPackets {
     private static final int INTERPOLATION_STEP_TICKS = 3;
     private static final float PAINTING_POS_OFFSET = -0.46875F;
     private static final SwingAnimation DEFAULT_SWING_ANIMATION = new SwingAnimation(EnumTypes.SWING_ANIMATION1_21_11.idFromName("whack"), 6);
+
+    private static void sendServerVehiclePosition(final PacketWrapper wrapper, final EntityTracker entityTracker, final Entity vehicle) {
+        if (!ClientPlayerPackets.isServerMovedVehicle(entityTracker, entityTracker.getClientPlayer(), vehicle)) {
+            return;
+        }
+        final PacketWrapper moveVehicle = PacketWrapper.create(ClientboundPackets26_3.MOVE_VEHICLE, wrapper.user());
+        moveVehicle.write(Types.DOUBLE, (double) vehicle.position().x()); // x
+        moveVehicle.write(Types.DOUBLE, (double) vehicle.javaPosition().y()); // y
+        moveVehicle.write(Types.DOUBLE, (double) vehicle.position().z()); // z
+        moveVehicle.write(Types.FLOAT, vehicle.javaRotation().y()); // yaw
+        moveVehicle.write(Types.FLOAT, vehicle.javaRotation().x()); // pitch
+        moveVehicle.send(BedrockProtocol.class);
+    }
+
+    private static void sendJavaRotateHead(final UserConnection user, final Entity entity) {
+        final PacketWrapper rotateHead = PacketWrapper.create(ClientboundPackets26_3.ROTATE_HEAD, user);
+        rotateHead.write(Types.VAR_INT, entity.javaId()); // entity id
+        rotateHead.write(Types.BYTE, MathUtil.float2Byte(entity.javaRotation().z())); // head yaw
+        rotateHead.send(BedrockProtocol.class);
+    }
 
     public static void register(final BedrockProtocol protocol) {
         protocol.registerClientbound(ClientboundBedrockPackets.ADD_ENTITY, ClientboundPackets26_3.ADD_ENTITY, wrapper -> {
@@ -97,7 +117,7 @@ public final class EntityPackets {
             }
             final EntityData[] entityData = wrapper.read(BedrockTypes.ENTITY_DATA_ARRAY); // entity data
             final EntityProperties entityProperties = wrapper.read(BedrockTypes.ENTITY_PROPERTIES); // entity properties
-            wrapper.read(BedrockTypes.ENTITY_LINK_ARRAY); // entity links
+            final EntityLink[] entityLinks = wrapper.read(BedrockTypes.ENTITY_LINK_ARRAY); // entity links
             wrapper.read(BedrockTypes.OPTIONAL_PASSENGER_OF_BLOCKS); // passenger of blocks
 
             final Entity entity;
@@ -131,12 +151,12 @@ public final class EntityPackets {
             wrapper.write(Types.UUID, entity.javaUuid()); // uuid
             wrapper.write(Types.VAR_INT, entity.javaType().getId()); // type id
             wrapper.write(Types.DOUBLE, (double) position.x()); // x
-            wrapper.write(Types.DOUBLE, (double) position.y()); // y
+            wrapper.write(Types.DOUBLE, (double) entity.javaPosition().y()); // y
             wrapper.write(Types.DOUBLE, (double) position.z()); // z
             wrapper.write(Types.LOW_PRECISION_VECTOR, new Vector3d(motion.x(), motion.y(), motion.z())); // velocity
-            wrapper.write(Types.BYTE, MathUtil.float2Byte(rotation.x())); // pitch
-            wrapper.write(Types.BYTE, MathUtil.float2Byte(rotation.y())); // yaw
-            wrapper.write(Types.BYTE, MathUtil.float2Byte(rotation.z())); // head yaw
+            wrapper.write(Types.BYTE, MathUtil.float2Byte(entity.javaRotation().x())); // pitch
+            wrapper.write(Types.BYTE, MathUtil.float2Byte(entity.javaRotation().y())); // yaw
+            wrapper.write(Types.BYTE, MathUtil.float2Byte(entity.javaRotation().z())); // head yaw
             wrapper.write(Types.VAR_INT, 0); // data
             wrapper.send(BedrockProtocol.class);
             wrapper.cancel();
@@ -144,14 +164,11 @@ public final class EntityPackets {
             if (entity instanceof LivingEntity livingEntity) {
                 livingEntity.updateAttributes(attributes);
             }
-            if (entity instanceof ArmadilloEntity) {
-                final List<EntityData> javaEntityData = new ArrayList<>();
-                entity.updateEntityData(entityData, javaEntityData);
-                entity.translateEntityProperties(entityProperties, javaEntityData);
-                entity.sendEntityData(javaEntityData);
-            } else {
-                entity.updateEntityData(entityData);
-            }
+            final List<EntityData> javaEntityData = new ArrayList<>();
+            entity.updateEntityData(entityData, javaEntityData);
+            entity.translateEntityProperties(entityProperties, javaEntityData);
+            entity.sendEntityData(javaEntityData);
+            InteractionPackets.applyEntityLinks(wrapper.user(), entityLinks);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.ADD_ITEM_ENTITY, ClientboundPackets26_3.ADD_ENTITY, wrapper -> {
             final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
@@ -234,22 +251,28 @@ public final class EntityPackets {
                 return;
             }
 
-            entity.setPosition(position);
-            entity.setRotation(new Position3f(pitch, yaw, headYaw));
+            final Position3f rotation = new Position3f(pitch, yaw, headYaw);
+            if (entity instanceof PlayerEntity player) {
+                player.updateActorTransform(position, rotation);
+            } else {
+                entity.setPosition(position);
+                entity.setRotation(rotation);
+            }
             entity.setOnGround(onGround);
 
             wrapper.write(Types.VAR_INT, entity.javaId()); // entity id
             wrapper.write(Types.VAR_INT, 1); // Stepped
             wrapper.write(Types.VAR_INT, 1); // 1 step
             wrapper.write(Types.DOUBLE, (double) position.x()); // x
-            wrapper.write(Types.DOUBLE, (double) position.y() - entity.eyeOffset()); // y
+            wrapper.write(Types.DOUBLE, (double) entity.javaPosition().y()); // y
             wrapper.write(Types.DOUBLE, (double) position.z()); // z
             wrapper.write(Types.VAR_INT, INTERPOLATION_STEP_TICKS);
-            wrapper.write(Types.FLOAT, yaw); // yaw
+            wrapper.write(Types.FLOAT, entity.javaRotation().y()); // yaw
             wrapper.write(Types.FLOAT, pitch); // pitch
             wrapper.write(Types.BOOLEAN, entity.isOnGround()); // on ground
 
-            PacketFactory.sendJavaRotateHead(wrapper.user(), entity);
+            sendJavaRotateHead(wrapper.user(), entity);
+            sendServerVehiclePosition(wrapper, entityTracker, entity);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.MOVE_ENTITY_DELTA, ClientboundPackets26_3.ENTITY_POSITION_SYNC, wrapper -> {
             final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
@@ -285,7 +308,11 @@ public final class EntityPackets {
                     return;
                 }
 
-                entity.setPosition(new Position3f(x, y, z));
+                entity.setPosition(new Position3f(
+                    hasX ? x : entity.position().x(),
+                    hasY ? y : entity.position().y(),
+                    hasZ ? z : entity.position().z()
+                ));
 
                 if (teleported) {
                     wrapper.setPacketType(ClientboundPackets26_3.PLAYER_POSITION);
@@ -305,24 +332,27 @@ public final class EntityPackets {
                 return;
             }
 
-            if (hasX) {
-                entity.setPosition(new Position3f(x, entity.position().y(), entity.position().z()));
-            }
-            if (hasY) {
-                entity.setPosition(new Position3f(entity.position().x(), y, entity.position().z()));
-            }
-            if (hasZ) {
-                entity.setPosition(new Position3f(entity.position().x(), entity.position().y(), z));
-            }
-            if (hasPitch) {
-                entity.setRotation(new Position3f(MathUtil.byte2Float(pitch), entity.rotation().y(), entity.rotation().z()));
-            }
-            if (hasYaw) {
-                entity.setRotation(new Position3f(entity.rotation().x(), MathUtil.byte2Float(yaw), entity.rotation().z()));
+            final PlayerEntity player = entity instanceof PlayerEntity remote ? remote : null;
+            final Position3f previousPosition = player != null ? player.actorPosition() : entity.position();
+            final Position3f previousRotation = player != null ? player.actorRotation() : entity.rotation();
+            final Position3f position = new Position3f(
+                hasX ? x : previousPosition.x(),
+                hasY ? y : previousPosition.y(),
+                hasZ ? z : previousPosition.z()
+            );
+            final Position3f rotation = new Position3f(
+                hasPitch ? MathUtil.byte2Float(pitch) : previousRotation.x(),
+                hasYaw ? MathUtil.byte2Float(yaw) : previousRotation.y(),
+                hasHeadYaw ? MathUtil.byte2Float(headYaw) : previousRotation.z()
+            );
+            if (player != null) {
+                player.updateActorTransform(position, rotation);
+            } else {
+                entity.setPosition(position);
+                entity.setRotation(rotation);
             }
             if (hasHeadYaw) {
-                entity.setRotation(new Position3f(entity.rotation().x(), entity.rotation().y(), MathUtil.byte2Float(headYaw)));
-                PacketFactory.sendJavaRotateHead(wrapper.user(), entity);
+                sendJavaRotateHead(wrapper.user(), entity);
             }
             entity.setOnGround(onGround);
 
@@ -330,12 +360,13 @@ public final class EntityPackets {
             wrapper.write(Types.VAR_INT, 1); // Stepped
             wrapper.write(Types.VAR_INT, 1); // 1 step
             wrapper.write(Types.DOUBLE, (double) entity.position().x()); // x
-            wrapper.write(Types.DOUBLE, (double) entity.position().y() - entity.eyeOffset()); // y
+            wrapper.write(Types.DOUBLE, (double) entity.javaPosition().y()); // y
             wrapper.write(Types.DOUBLE, (double) entity.position().z()); // z
             wrapper.write(Types.VAR_INT, INTERPOLATION_STEP_TICKS);
-            wrapper.write(Types.FLOAT, entity.rotation().y()); // yaw
-            wrapper.write(Types.FLOAT, entity.rotation().x()); // pitch
+            wrapper.write(Types.FLOAT, entity.javaRotation().y()); // yaw
+            wrapper.write(Types.FLOAT, entity.javaRotation().x()); // pitch
             wrapper.write(Types.BOOLEAN, entity.isOnGround()); // on ground
+            sendServerVehiclePosition(wrapper, entityTracker, entity);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.SET_ENTITY_MOTION, ClientboundPackets26_3.SET_ENTITY_MOTION, wrapper -> {
             final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
@@ -457,15 +488,13 @@ public final class EntityPackets {
                 }
                 case DEATH -> {
                     wrapper.cancel();
+                    final boolean wasAlive = entity instanceof LivingEntity livingEntity && !livingEntity.isDead();
                     if (entity instanceof LivingEntity livingEntity) {
                         livingEntity.setHealth(0F);
                         livingEntity.sendAttribute("minecraft:health");
                     }
-                    if (entity == entityTracker.getClientPlayer() && entityTracker.getClientPlayer().isDead() && gameSession.getDeathMessage() != null) {
-                        final PacketWrapper playerCombatKill = PacketWrapper.create(ClientboundPackets26_3.PLAYER_COMBAT_KILL, wrapper.user());
-                        playerCombatKill.write(Types.VAR_INT, entityTracker.getClientPlayer().javaId()); // entity id
-                        playerCombatKill.write(Types.TAG, TextUtil.textComponentToNbt(gameSession.getDeathMessage())); // message
-                        playerCombatKill.send(BedrockProtocol.class);
+                    if (entity == entityTracker.getClientPlayer()) {
+                        HudPackets.sendJavaLocalDeath(wrapper.user(), wasAlive);
                     }
                     if (entity != entityTracker.getClientPlayer()) {
                         entity.playSound("death");
@@ -536,7 +565,11 @@ public final class EntityPackets {
 
             final Entity entity = entityTracker.getEntityByRid(entityRuntimeId);
             if (entity instanceof LivingEntity livingEntity) {
+                final boolean wasAlive = !livingEntity.isDead();
                 livingEntity.updateAttributes(attributes, wrapper);
+                if (entity == entityTracker.getClientPlayer() && livingEntity.isDead()) {
+                    HudPackets.sendJavaLocalDeath(wrapper.user(), wasAlive);
+                }
             } else {
                 wrapper.cancel();
             }
@@ -570,6 +603,7 @@ public final class EntityPackets {
             final String entityType = ((CompoundTag) tag).getString("type");
             final List<EntityProperty> intEntityProperties = new ArrayList<>();
             final List<EntityProperty.FloatProperty> floatEntityProperties = new ArrayList<>();
+            final List<EntityProperty> allEntityProperties = new ArrayList<>();
 
             final ListTag<CompoundTag> properties = ((CompoundTag) tag).getListTag("properties", CompoundTag.class);
             for (CompoundTag property : properties) {
@@ -597,6 +631,7 @@ public final class EntityPackets {
                     }
                 };
 
+                allEntityProperties.add(newProperty);
                 if (newProperty != null) {
                     if (newProperty instanceof EntityProperty.FloatProperty floatProperty) {
                         floatEntityProperties.add(floatProperty);
@@ -606,7 +641,7 @@ public final class EntityPackets {
                 }
             }
 
-            epTracker.addEntity(entityType, new EntityPropertyList(intEntityProperties, floatEntityProperties));
+            epTracker.addEntity(entityType, new EntityPropertyList(intEntityProperties, floatEntityProperties, allEntityProperties));
         });
         protocol.registerClientbound(ClientboundBedrockPackets.MOB_EFFECT, ClientboundPackets26_3.UPDATE_MOB_EFFECT, wrapper -> {
             final long entityRuntimeId = wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG); // entity runtime id
@@ -625,7 +660,11 @@ public final class EntityPackets {
             }
 
             final String bedrockIdentifier = BedrockProtocol.MAPPINGS.getBedrockEffects().inverse().get(effectId);
-            if (bedrockIdentifier == null) { // Bedrock client crashes
+            if (bedrockIdentifier == null) {
+                if (event == MobEffectPacketPayload_Event.Remove) {
+                    wrapper.cancel();
+                    return;
+                }
                 throw new IllegalStateException("Unknown bedrock effect: " + effectId);
             }
             final EntityEffect effect = new EntityEffect(bedrockIdentifier, amplifier, duration, showParticles, ambient);
@@ -702,8 +741,18 @@ public final class EntityPackets {
             final byte containerId = wrapper.read(Types.BYTE); // container id
 
             final Entity entity = wrapper.user().get(EntityTracker.class).getEntityByRid(entityRuntimeId);
-            if (entity == null || entity instanceof ClientPlayerEntity) {
+            if (entity == null) {
                 wrapper.cancel();
+                return;
+            }
+            if (entity instanceof ClientPlayerEntity) {
+                final var inventory = wrapper.user().get(InventoryTracker.class).getInventoryContainer();
+                if (containerId == inventory.containerId() && slot == selectedSlot && inventory.selectHotbarSlot(selectedSlot)) {
+                    wrapper.setPacketType(ClientboundPackets26_3.SET_HELD_SLOT);
+                    wrapper.write(Types.VAR_INT, (int) selectedSlot); // slot
+                } else {
+                    wrapper.cancel();
+                }
                 return;
             }
 
@@ -732,6 +781,35 @@ public final class EntityPackets {
             wrapper.write(Types.VAR_INT, itemEntity.javaId()); // item entity id
             wrapper.write(Types.VAR_INT, collectorEntity.javaId()); // collector entity id
             wrapper.write(Types.VAR_INT, 0); // amount
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.ANIMATE_ENTITY, null, wrapper -> {
+            wrapper.cancel();
+            final String animation = wrapper.read(BedrockTypes.STRING);
+            final String nextState = wrapper.read(BedrockTypes.STRING);
+            final String stopCondition = wrapper.read(BedrockTypes.STRING);
+            wrapper.read(BedrockTypes.INT_LE); // stopConditionVersion
+            final String controller = wrapper.read(BedrockTypes.STRING);
+            final float blendOutTime = wrapper.read(BedrockTypes.FLOAT_LE);
+            final int entityCount = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT);
+
+            final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
+            final boolean swingFallback = animation.contains("attack") || animation.contains("swing");
+            for (int i = 0; i < entityCount; i++) {
+                final long runtimeId = wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG);
+                final Entity entity = entityTracker.getEntityByRid(runtimeId);
+                if (entity == null) {
+                    continue;
+                }
+                if (entity instanceof CustomEntity customEntity) {
+                    customEntity.triggerAnimation(animation, nextState, stopCondition, controller, blendOutTime);
+                } else if (swingFallback) {
+                    final PacketWrapper swing = PacketWrapper.create(ClientboundPackets26_3.SWING_ANIMATION, wrapper.user());
+                    swing.write(Types.VAR_INT, entity.javaId());
+                    swing.write(Types.VAR_INT, 0);
+                    swing.write(SwingAnimation.TYPE, DEFAULT_SWING_ANIMATION);
+                    swing.send(BedrockProtocol.class);
+                }
+            }
         });
     }
 

@@ -31,6 +31,9 @@ import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.protocol.types.InventoryTypes;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public final class PlayerActionPacketFactory {
 
     public static void sendBedrockPlayerAction(final UserConnection user, final long entityId, final PlayerActionType actionType, final BlockPosition position, final BlockPosition resultPosition, final int face) {
@@ -65,11 +68,18 @@ public final class PlayerActionPacketFactory {
 
     public static void sendJavaSetPassengers(final UserConnection user, final Entity vehicle) {
         final EntityTracker entityTracker = user.get(EntityTracker.class);
+        final List<Integer> passengerIds = new ArrayList<>();
+        for (long passengerUid : vehicle.passengers()) {
+            final Entity passenger = entityTracker.getEntityByUid(passengerUid);
+            if (passenger != null) {
+                passengerIds.add(passenger.javaId());
+            }
+        }
         final PacketWrapper setPassengersPacket = PacketWrapper.create(ClientboundPackets26_3.SET_PASSENGERS, user);
         setPassengersPacket.write(Types.VAR_INT, vehicle.javaId()); // vehicle
-        setPassengersPacket.write(Types.VAR_INT, vehicle.passengers().size()); // number of passengers
-        for (long passengerUid : vehicle.passengers()) {
-            setPassengersPacket.write(Types.VAR_INT, entityTracker.getEntityByUid(passengerUid).javaId()); // passenger id
+        setPassengersPacket.write(Types.VAR_INT, passengerIds.size()); // number of passengers
+        for (int passengerId : passengerIds) {
+            setPassengersPacket.write(Types.VAR_INT, passengerId); // passenger id
         }
         setPassengersPacket.send(BedrockProtocol.class);
     }

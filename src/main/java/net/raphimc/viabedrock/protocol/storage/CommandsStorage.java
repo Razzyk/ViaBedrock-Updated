@@ -278,7 +278,7 @@ public class CommandsStorage extends StoredObject {
                                 argumentType = EquipmentSlotArgumentType.equipmentSlot();
                                 argument = argument(parameter.name() + ": equipment slots", argumentType);
                             }
-                            case Id -> argument = argument(parameter.name() + ": string", StringArgumentType.string());
+                            case Id, ClockTimeMarkerName -> argument = argument(parameter.name() + ": string", StringArgumentType.string());
                             case Position -> argument = argument(parameter.name() + ": x y z", BlockPositionArgumentType.blockPosition());
                             case PositionFloat -> argument = argument(parameter.name() + ": x y z", PositionArgumentType.position());
                             case MessageRoot -> argument = argument(parameter.name() + ": message", StringArgumentType.greedyString());
@@ -291,6 +291,7 @@ public class CommandsStorage extends StoredObject {
                                 argumentType = BlockStatesArgumentType.blockStates();
                                 argument = argument(parameter.name() + ": block states", argumentType);
                             }
+                            case Command, CodeBuilderArg, CodeBuilderArgs, CodeBuilderSelectParam, CodeBuilderSelector -> argument = argument(parameter.name() + ": args", StringArgumentType.greedyString());
                             case SlashCommand -> {
                                 hasRedirect = true;
                                 last = null;

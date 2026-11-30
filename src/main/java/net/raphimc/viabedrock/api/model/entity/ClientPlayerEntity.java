@@ -19,12 +19,15 @@ package net.raphimc.viabedrock.api.model.entity;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
+import com.viaversion.viaversion.api.minecraft.GlobalBlockPosition;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.util.Pair;
 import net.raphimc.viabedrock.ViaBedrock;
+import net.raphimc.viabedrock.api.model.LastDeathLocation;
 import net.raphimc.viabedrock.api.util.EnumUtil;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -32,13 +35,17 @@ import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.Direction;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.AbilitiesIndex;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.GameMode;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.InteractionHand;
 import net.raphimc.viabedrock.protocol.model.EntityAttribute;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
+import net.raphimc.viabedrock.protocol.model.Position2f;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.rewriter.GameTypeRewriter;
+import net.raphimc.viabedrock.protocol.storage.ChannelStorage;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.CommandsStorage;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
@@ -56,7 +63,9 @@ public class ClientPlayerEntity extends PlayerEntity {
 
     // Initial spawn and respawning
     private boolean initiallySpawned;
+    private LastDeathLocation lastDeathLocation = LastDeathLocation.NONE;
     private DimensionChangeInfo dimensionChangeInfo;
+    private boolean showingCredits;
     private boolean wasInsideUnloadedChunk;
 
     // Position syncing
@@ -74,17 +83,27 @@ public class ClientPlayerEntity extends PlayerEntity {
     private Set<InputFlag> prevInputFlags = EnumSet.noneOf(InputFlag.class);
     private boolean horizontalCollision;
     private boolean sneaking;
+    private boolean bedrockSneaking;
+    private InteractionHand shieldBlockingHand;
     private boolean sprinting;
     private boolean gliding;
 
     // Riding
     private boolean requestedDismount = false;
+    private long predictedVehicleRuntimeId = -1;
+    private Position3f previousVehiclePosition;
+    private boolean paddlingLeft = false;
+    private boolean paddlingRight = false;
+    private Position2f vehicleRotation = new Position2f(0F, 0F);
+    private boolean ridingControllingSeat = false;
 
     // Misc data
     private GameType gameType;
     private GameMode javaGameMode;
-    private boolean cancelNextSwingPacket;
+    private int suppressedSwingTick = -1;
+    private boolean usingItem;
     private BlockBreakingInfo blockBreakingInfo;
+    private PendingBlockBreakInteraction pendingBlockBreakInteraction;
 
     public ClientPlayerEntity(final UserConnection user, final long runtimeId, final UUID javaUuid, final PlayerAbilities abilities) {
         super(user, runtimeId, 1, javaUuid, abilities);
@@ -95,6 +114,29 @@ public class ClientPlayerEntity extends PlayerEntity {
         this.attributes.put("minecraft:player.level", new EntityAttribute("minecraft:player.level", 0F, 0F, 24791F));
 
         this.gameSession = user.get(GameSessionStorage.class);
+    }
+
+    @Override
+    protected void onEntityDataChanged() {
+        super.onEntityDataChanged();
+        final LastDeathLocation location = LastDeathLocation.fromActorData(this.entityData.get(ActorDataIds.PLAYER_LAST_DEATH_POS),
+            this.entityData.get(ActorDataIds.PLAYER_LAST_DEATH_DIMENSION), this.entityData.get(ActorDataIds.PLAYER_HAS_DIED));
+        if (location.equals(this.lastDeathLocation)) {
+            return;
+        }
+
+        this.lastDeathLocation = location;
+        final ChannelStorage channels = this.user.get(ChannelStorage.class);
+        if (this.user.getProtocolInfo().getServerState() == State.PLAY && channels != null && channels.hasChannel(LastDeathLocation.CHANNEL)) {
+            final PacketWrapper payload = PacketWrapper.create(ClientboundPackets26_3.CUSTOM_PAYLOAD, this.user);
+            payload.write(Types.STRING, LastDeathLocation.CHANNEL);
+            payload.write(LastDeathLocation.TYPE, location);
+            payload.send(BedrockProtocol.class);
+        }
+    }
+
+    public GlobalBlockPosition lastDeathLocation() {
+        return this.lastDeathLocation.position();
     }
 
     @Override
@@ -115,6 +157,14 @@ public class ClientPlayerEntity extends PlayerEntity {
         final PacketWrapper playerPosition = PacketWrapper.create(ClientboundPackets26_3.PLAYER_POSITION, this.user);
         this.writePlayerPositionPacketToClient(playerPosition, relatives, true);
         playerPosition.send(BedrockProtocol.class);
+    }
+
+    public void applyServerPositionCorrection(final Position3f position, final boolean onGround) {
+        this.setPosition(position);
+        this.setOnGround(onGround);
+        this.prevPosition = position;
+        this.prevOnGround = onGround;
+        this.horizontalCollision = false;
     }
 
     public void writePlayerPositionPacketToClient(final PacketWrapper wrapper, final Set<Relative> relatives, final boolean fakeTeleport) {
@@ -154,12 +204,12 @@ public class ClientPlayerEntity extends PlayerEntity {
         playerAction.sendToServer(BedrockProtocol.class);
     }
 
-    public void sendSwingPacketToServer() {
+    public void sendSwingPacketToServer(final ActorSwingSource source) {
         final PacketWrapper animate = PacketWrapper.create(ServerboundBedrockPackets.ANIMATE, this.user);
         animate.write(Types.UNSIGNED_BYTE, (short) AnimatePacketPayload_Action.Swing.getValue()); // action
         animate.write(BedrockTypes.UNSIGNED_VAR_LONG, this.runtimeId); // entity runtime id
         animate.write(BedrockTypes.FLOAT_LE, 0F); // data
-        animate.write(BedrockTypes.OPTIONAL_STRING, ActorSwingSource.Attack.name().toLowerCase(Locale.ROOT)); // swing source
+        animate.write(BedrockTypes.OPTIONAL_STRING, source.name().toLowerCase(Locale.ROOT)); // swing source
         animate.write(Types.BYTE, (byte) HandSlot.Mainhand.getValue()); // hand slot
         animate.sendToServer(BedrockProtocol.class);
     }
@@ -229,6 +279,7 @@ public class ClientPlayerEntity extends PlayerEntity {
         }
         if (teleportId > 0 && this.authoritativeTeleportId == teleportId) {
             this.authoritativeTeleportId = 0;
+            this.waitingForPositionSync = false;
             if (!this.initiallySpawned) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received teleport confirm for teleport id " + teleportId + " but player is not spawned yet");
             }
@@ -339,6 +390,14 @@ public class ClientPlayerEntity extends PlayerEntity {
         this.initiallySpawned = true;
     }
 
+    public boolean showingCredits() {
+        return this.showingCredits;
+    }
+
+    public void setShowingCredits(final boolean showingCredits) {
+        this.showingCredits = showingCredits;
+    }
+
     public DimensionChangeInfo dimensionChangeInfo() {
         return this.dimensionChangeInfo;
     }
@@ -373,6 +432,33 @@ public class ClientPlayerEntity extends PlayerEntity {
 
     public void setSneaking(final boolean sneaking) {
         this.sneaking = sneaking;
+    }
+
+    public boolean isShieldBlocking() {
+        return this.shieldBlockingHand != null;
+    }
+
+    public InteractionHand shieldBlockingHand() {
+        return this.shieldBlockingHand;
+    }
+
+    public void setShieldBlockingHand(final InteractionHand hand) {
+        this.shieldBlockingHand = hand;
+    }
+
+    public boolean isBedrockSneaking() {
+        return this.bedrockSneaking;
+    }
+
+    public void updateBedrockSneakingInput() {
+        final boolean shouldSneak = this.sneaking || this.isShieldBlocking();
+        if (shouldSneak) {
+            this.addAuthInputData(PlayerAuthInputData.SneakDown, PlayerAuthInputData.Sneaking, PlayerAuthInputData.WantDown, PlayerAuthInputData.SneakCurrentRaw);
+        }
+        if (shouldSneak != this.bedrockSneaking) {
+            this.addAuthInputData(shouldSneak ? PlayerAuthInputData.SneakPressedRaw : PlayerAuthInputData.SneakReleasedRaw, shouldSneak ? PlayerAuthInputData.StartSneaking : PlayerAuthInputData.StopSneaking);
+            this.bedrockSneaking = shouldSneak;
+        }
     }
 
     public boolean isSprinting() {
@@ -443,13 +529,13 @@ public class ClientPlayerEntity extends PlayerEntity {
     }
 
     public boolean checkCancelSwingPacket() {
-        final boolean cancel = this.cancelNextSwingPacket;
-        this.cancelNextSwingPacket = false;
+        final boolean cancel = this.suppressedSwingTick == this.age();
+        this.suppressedSwingTick = -1;
         return cancel;
     }
 
     public void cancelNextSwingPacket() {
-        this.cancelNextSwingPacket = true;
+        this.suppressedSwingTick = this.age();
     }
 
     public BlockBreakingInfo blockBreakingInfo() {
@@ -460,8 +546,113 @@ public class ClientPlayerEntity extends PlayerEntity {
         this.blockBreakingInfo = blockBreakingInfo;
     }
 
+    public PendingBlockBreakInteraction pendingBlockBreakInteraction() {
+        return this.pendingBlockBreakInteraction;
+    }
+
+    public void setPendingBlockBreakInteraction(final PendingBlockBreakInteraction interaction) {
+        this.pendingBlockBreakInteraction = interaction;
+        if (interaction != null) {
+            this.authInputData.add(PlayerAuthInputData.PerformItemInteraction);
+        }
+    }
+
     public void setRequestedDismount(final boolean requestedDismount) {
         this.requestedDismount = requestedDismount;
+    }
+
+    public boolean isPaddlingLeft() {
+        return this.paddlingLeft;
+    }
+
+    public void setPaddlingLeft(final boolean paddlingLeft) {
+        this.paddlingLeft = paddlingLeft;
+    }
+
+    public boolean isPaddlingRight() {
+        return this.paddlingRight;
+    }
+
+    public void setPaddlingRight(final boolean paddlingRight) {
+        this.paddlingRight = paddlingRight;
+    }
+
+    public Position2f vehicleRotation() {
+        return this.vehicleRotation;
+    }
+
+    public void setVehicleRotation(final Position2f vehicleRotation) {
+        this.vehicleRotation = vehicleRotation;
+    }
+
+    public boolean isRidingControllingSeat() {
+        return this.ridingControllingSeat;
+    }
+
+    public void setRidingControllingSeat(final boolean ridingControllingSeat) {
+        this.ridingControllingSeat = ridingControllingSeat;
+    }
+
+    public void setPaddling(final boolean left, final boolean right) {
+        this.paddlingLeft = left;
+        this.paddlingRight = right;
+    }
+
+    public void addPaddlingInput() {
+        if (this.paddlingLeft) {
+            this.addAuthInputData(PlayerAuthInputData.PaddlingLeft);
+        }
+        if (this.paddlingRight) {
+            this.addAuthInputData(PlayerAuthInputData.PaddlingRight);
+        }
+        this.paddlingLeft = false;
+        this.paddlingRight = false;
+    }
+
+    public Position3f vehiclePositionDelta(final Entity vehicle) {
+        final Position3f delta = this.predictedVehicleRuntimeId == vehicle.runtimeId() && this.previousVehiclePosition != null
+            ? vehicle.position().subtract(this.previousVehiclePosition)
+            : Position3f.ZERO;
+        this.predictedVehicleRuntimeId = vehicle.runtimeId();
+        this.previousVehiclePosition = vehicle.position();
+        return delta;
+    }
+
+    public void resetPredictedVehicle() {
+        this.predictedVehicleRuntimeId = -1;
+        this.previousVehiclePosition = null;
+        this.paddlingLeft = false;
+        this.paddlingRight = false;
+    }
+
+    @Override
+    public void setMountEntityRuntimeId(final long mountRuntimeId) {
+        if (this.mountRuntimeId != mountRuntimeId) {
+            this.resetPredictedVehicle();
+        }
+        super.setMountEntityRuntimeId(mountRuntimeId);
+    }
+
+    public void clearMount() {
+        this.mountRuntimeId = -1;
+        this.mountUniqueId = -1;
+        this.requestedDismount = false;
+        this.ridingControllingSeat = false;
+        this.resetPredictedVehicle();
+    }
+
+    public boolean isUsingItem() {
+        return this.usingItem;
+    }
+
+    public void setUsingItem(final boolean usingItem) {
+        this.usingItem = usingItem;
+    }
+
+    public void updateVehiclePosition(final double x, final double y, final double z, final float yaw, final float pitch, final boolean onGround) {
+        this.position = new Position3f((float) x, (float) y + this.eyeOffset(), (float) z);
+        this.vehicleRotation = new Position2f(pitch, yaw);
+        this.onGround = onGround;
     }
 
     @Override
@@ -553,6 +744,9 @@ public class ClientPlayerEntity extends PlayerEntity {
     }
 
     public record BlockBreakingInfo(BlockPosition position, Direction direction) {
+    }
+
+    public record PendingBlockBreakInteraction(BlockPosition position, int face, int blockRuntimeId) {
     }
 
     public record AuthInputBlockAction(PlayerActionType action, BlockPosition position, int direction) {

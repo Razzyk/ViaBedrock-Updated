@@ -46,6 +46,7 @@ public class BlockStateRewriter implements StorableObject {
     private final BiMap<BlockState, Integer> blockStateMappings = HashBiMap.create(); // Bedrock -> Bedrock
     private final Object2ObjectMap<String, IntSortedSet> validBlockStates = new Object2ObjectOpenHashMap<>(); // Bedrock -> Bedrock
     private final Int2ObjectMap<String> blockStateTags = new Int2ObjectOpenHashMap<>(); // Bedrock
+    private final Map<Integer, BlockState> unmappedServerStates = new LinkedHashMap<>();
     private final BlockStateSanitizer blockStateSanitizer;
 
     public BlockStateRewriter(final BlockProperties[] blockProperties, final boolean hashedRuntimeBlockIds) {
@@ -173,7 +174,11 @@ public class BlockStateRewriter implements StorableObject {
                 final int javaId = javaBlockStates.get(bedrockToJavaBlockStates.get(bedrockBlockState));
                 this.blockStateIdMappings.put(bedrockId, javaId);
             } else {
-                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing bedrock -> java block state mapping: " + bedrockBlockState.toBlockStateString());
+                if (effectiveBlockProperties.containsKey(bedrockBlockState.namespacedIdentifier())) {
+                    this.unmappedServerStates.put(bedrockId, bedrockBlockState);
+                } else {
+                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing bedrock -> java block state mapping: " + bedrockBlockState.toBlockStateString());
+                }
                 final int javaId = javaBlockStates.get(bedrockToJavaBlockStates.get(BedrockBlockState.INFO_UPDATE));
                 this.blockStateIdMappings.put(bedrockId, javaId);
             }
@@ -190,6 +195,18 @@ public class BlockStateRewriter implements StorableObject {
         }
 
         this.blockStateSanitizer = new BlockStateSanitizer(bedrockBlockStates);
+    }
+
+    public Map<Integer, BlockState> unmappedServerStates() {
+        return Collections.unmodifiableMap(this.unmappedServerStates);
+    }
+
+    public void applyServerBlockVisuals(final Map<Integer, Integer> visualStates) {
+        visualStates.forEach((bedrockId, javaId) -> {
+            if (this.unmappedServerStates.containsKey(bedrockId)) {
+                this.blockStateIdMappings.put(bedrockId.intValue(), javaId.intValue());
+            }
+        });
     }
 
     private List<BedrockBlockState> getBedrockBlockStates(final BlockProperties[] definitions) {

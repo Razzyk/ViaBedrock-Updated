@@ -39,6 +39,7 @@ import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestInfo;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestSlotInfo;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryRequestStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryRequestTracker;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
@@ -59,20 +60,21 @@ public class BeaconContainer extends Container {
         propertiesPacket.scheduleSend(BedrockProtocol.class);
 
         final ChunkTracker chunkTracker = user.get(ChunkTracker.class);
-        final BedrockBlockEntity bedrockBlockEntity = chunkTracker.getBlockEntity(position);
-        if (bedrockBlockEntity != null) {
+        final BedrockBlockEntity bedrockBlockEntity = position != null && chunkTracker != null ? chunkTracker.getBlockEntity(position) : null;
+        if (bedrockBlockEntity != null && bedrockBlockEntity.tag() != null) {
             final int primaryEffect = bedrockBlockEntity.tag().getInt("primary", 0);
             final int secondaryEffect = bedrockBlockEntity.tag().getInt("secondary", 0);
 
-            //TODO: This is kinda cooked, refactor later
             final String bedrockIdentifierPrimary = BedrockProtocol.MAPPINGS.getBedrockEffects().inverse().get(primaryEffect);
             final String bedrockIdentifierSecondary = BedrockProtocol.MAPPINGS.getBedrockEffects().inverse().get(secondaryEffect);
 
-            final String javaIdentifierPrimary = BedrockProtocol.MAPPINGS.getBedrockToJavaEffects().get(bedrockIdentifierPrimary);
-            final String javaIdentifierSecondary = BedrockProtocol.MAPPINGS.getBedrockToJavaEffects().get(bedrockIdentifierSecondary);
+            final String javaIdentifierPrimary = bedrockIdentifierPrimary == null ? null : BedrockProtocol.MAPPINGS.getBedrockToJavaEffects().get(bedrockIdentifierPrimary);
+            final String javaIdentifierSecondary = bedrockIdentifierSecondary == null ? null : BedrockProtocol.MAPPINGS.getBedrockToJavaEffects().get(bedrockIdentifierSecondary);
 
-            final int javaIdPrimary = javaIdentifierPrimary == null ? -1 : BedrockProtocol.MAPPINGS.getJavaEffects().get(javaIdentifierPrimary);
-            final int javaIdSecondary = javaIdentifierSecondary == null ? -1 : BedrockProtocol.MAPPINGS.getJavaEffects().get(javaIdentifierSecondary);
+            final Integer javaIdPrimaryObj = javaIdentifierPrimary == null ? null : BedrockProtocol.MAPPINGS.getJavaEffects().get(javaIdentifierPrimary);
+            final Integer javaIdSecondaryObj = javaIdentifierSecondary == null ? null : BedrockProtocol.MAPPINGS.getJavaEffects().get(javaIdentifierSecondary);
+            final int javaIdPrimary = javaIdPrimaryObj == null ? -1 : javaIdPrimaryObj;
+            final int javaIdSecondary = javaIdSecondaryObj == null ? -1 : javaIdSecondaryObj;
 
             ViaBedrock.getPlatform().getLogger().info("Beacon effects - Primary: " + javaIdPrimary + " Secondary: " + javaIdSecondary);
 
@@ -123,20 +125,27 @@ public class BeaconContainer extends Container {
     }
 
     public void updateEffects(final int primaryEffect, final int secondaryEffect) {
+        if (!this.user.get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
+            return;
+        }
         final InventoryRequestTracker inventoryRequestTracker = this.user.get(InventoryRequestTracker.class);
         final InventoryTracker inventoryTracker = this.user.get(InventoryTracker.class);
 
-        //TODO: This is kinda cooked, refactor later
         final String javaIdentifierPrimary = BedrockProtocol.MAPPINGS.getJavaEffects().inverse().get(primaryEffect);
         final String javaIdentifierSecondary = BedrockProtocol.MAPPINGS.getJavaEffects().inverse().get(secondaryEffect);
 
-        final String bedrockIdentifierPrimary = BedrockProtocol.MAPPINGS.getJavaToBedrockEffects().get(javaIdentifierPrimary);
-        final String bedrockIdentifierSecondary = BedrockProtocol.MAPPINGS.getJavaToBedrockEffects().get(javaIdentifierSecondary);
+        final String bedrockIdentifierPrimary = javaIdentifierPrimary == null ? null : BedrockProtocol.MAPPINGS.getJavaToBedrockEffects().get(javaIdentifierPrimary);
+        final String bedrockIdentifierSecondary = javaIdentifierSecondary == null ? null : BedrockProtocol.MAPPINGS.getJavaToBedrockEffects().get(javaIdentifierSecondary);
 
-        final int bedrockIdPrimary = bedrockIdentifierPrimary == null ? 0 : BedrockProtocol.MAPPINGS.getBedrockEffects().get(bedrockIdentifierPrimary);
-        final int bedrockIdSecondary = bedrockIdentifierSecondary == null ? 0 : BedrockProtocol.MAPPINGS.getBedrockEffects().get(bedrockIdentifierSecondary);
+        final Integer bedrockIdPrimaryObj = bedrockIdentifierPrimary == null ? null : BedrockProtocol.MAPPINGS.getBedrockEffects().get(bedrockIdentifierPrimary);
+        final Integer bedrockIdSecondaryObj = bedrockIdentifierSecondary == null ? null : BedrockProtocol.MAPPINGS.getBedrockEffects().get(bedrockIdentifierSecondary);
+        final int bedrockIdPrimary = bedrockIdPrimaryObj == null ? 0 : bedrockIdPrimaryObj;
+        final int bedrockIdSecondary = bedrockIdSecondaryObj == null ? 0 : bedrockIdSecondaryObj;
 
         final BedrockItem paymentItem = this.getItem(27);
+        if (paymentItem.isEmpty()) {
+            return;
+        }
 
         final ItemStackRequestInfo requestInfo = new ItemStackRequestInfo(
                 inventoryRequestTracker.nextRequestId(),
@@ -150,7 +159,7 @@ public class BeaconContainer extends Container {
                                 new ItemStackRequestSlotInfo(
                                         this.getFullContainerName(27),
                                         (byte) 27,
-                                        paymentItem.netId()
+                                        paymentItem.netIdOrZero()
                                 )
                         )
                 ),
@@ -165,7 +174,7 @@ public class BeaconContainer extends Container {
         this.setItem(27, this.itemAfterRemovingAmount(paymentItem, 1)); // Clear the payment slot
 
         inventoryRequestTracker.addRequest(new InventoryRequestStorage(requestInfo, 0, prevCursorContainer, prevContainers));
-        PlayerActionPacketFactory.sendBedrockInventoryRequest(user, new ItemStackRequestInfo[] {requestInfo});
+        PlayerActionPacketFactory.sendBedrockInventoryRequest(this.user, new ItemStackRequestInfo[] {requestInfo});
     }
 
 }

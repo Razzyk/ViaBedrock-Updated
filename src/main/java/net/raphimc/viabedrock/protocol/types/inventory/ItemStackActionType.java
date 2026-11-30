@@ -24,6 +24,7 @@ import net.raphimc.viabedrock.protocol.model.ItemEntry;
 import net.raphimc.viabedrock.protocol.model.inventory.ItemStackRequestAction;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.protocol.types.InventoryTypes;
+import net.raphimc.viabedrock.protocol.types.item.NetworkItemStackDescriptorType;
 
 public class ItemStackActionType extends Type<ItemStackRequestAction> {
 
@@ -143,7 +144,16 @@ public class ItemStackActionType extends Type<ItemStackRequestAction> {
             case CraftResults -> {
                 final ItemStackRequestAction.CraftResultsDeprecatedAction craftResultsAction = (ItemStackRequestAction.CraftResultsDeprecatedAction) value;
 
-                BedrockTypes.ITEM_ENTRY_ARRAY.write(buffer, craftResultsAction.resultItems().toArray(new ItemEntry[0]));
+                BedrockTypes.UNSIGNED_VAR_INT.write(buffer, craftResultsAction.resultItems().size());
+                for (ItemStackRequestAction.CraftResultItem result : craftResultsAction.resultItems()) {
+                    BedrockTypes.UNSIGNED_VAR_INT.write(buffer, 1); // named item descriptor variant
+                    buffer.writeByte(1); // legacy default descriptor type
+                    BedrockTypes.STRING.write(buffer, result.identifier());
+                    BedrockTypes.VAR_INT.write(buffer, (int) result.item().data());
+                    buffer.writeShortLE(result.item().amount());
+                    BedrockTypes.UNSIGNED_VAR_INT.write(buffer, result.item().blockRuntimeId());
+                    NetworkItemStackDescriptorType.writeUserData(buffer, result.item(), "minecraft:shield".equals(result.identifier()));
+                }
                 buffer.writeByte(craftResultsAction.timesCrafted());
             }
 

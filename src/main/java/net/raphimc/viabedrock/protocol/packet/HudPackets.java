@@ -18,8 +18,11 @@
 package net.raphimc.viabedrock.protocol.packet;
 
 import com.viaversion.viaversion.api.Via;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.GameProfile;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.api.protocol.packet.State;
+import com.viaversion.viaversion.api.protocol.remapper.PacketHandler;
 import com.viaversion.viaversion.api.protocol.remapper.PacketHandlers;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
@@ -35,6 +38,7 @@ import net.raphimc.viabedrock.api.model.scoreboard.ScoreboardObjective;
 import net.raphimc.viabedrock.api.util.*;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
+import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.IdentityDefinition_Type;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.ObjectiveAction;
@@ -56,9 +60,10 @@ import java.util.logging.Level;
 public final class HudPackets {
 
     public static void register(final BedrockProtocol protocol) {
-        protocol.registerClientbound(ClientboundBedrockPackets.PLAYER_LIST, null, wrapper -> {
+        final PacketHandler playerListHandler = wrapper -> {
             final PlayerListStorage playerListStorage = wrapper.user().get(PlayerListStorage.class);
             final ScoreboardTracker scoreboardTracker = wrapper.user().get(ScoreboardTracker.class);
+            final boolean isPlayState = wrapper.user().getProtocolInfo().getServerState() == State.PLAY;
 
             wrapper.cancel();
 
@@ -88,7 +93,7 @@ public final class HudPackets {
                         final boolean isSubClient = wrapper.read(Types.BOOLEAN); // is sub client
                         wrapper.read(BedrockTypes.INT_LE); // color (argb)
 
-                        profiles.add(new GameProfile(name, uuid, new GameProfile.Property[]{
+                        final GameProfile profile = new GameProfile(name, uuid, new GameProfile.Property[]{
                             new GameProfile.Property("xuid", xuid),
                             new GameProfile.Property("playfab_id", playFabId),
                             new GameProfile.Property("platform_online_id", platformOnlineId),
@@ -96,11 +101,16 @@ public final class HudPackets {
                             new GameProfile.Property("is_teacher", String.valueOf(isTeacher)),
                             new GameProfile.Property("is_host", String.valueOf(isHost)),
                             new GameProfile.Property("is_subclient", String.valueOf(isSubClient))
-                        }));
+                        });
+                        profiles.add(profile);
 
                         Via.getManager().getProviders().get(SkinProvider.class).setSkin(wrapper.user(), uuid, skin);
 
                         final Pair<Long, String> entry = playerListStorage.addPlayer(uuid, entityUniqueId, name);
+                        if (!isPlayState) {
+                            playerListStorage.addPendingProfile(profile);
+                            continue;
+                        }
                         if (entry != null) {
                             uuidsToRemoveSafe.add(uuid);
                         }
@@ -112,10 +122,19 @@ public final class HudPackets {
                     }
                     case Remove -> {
                         final UUID uuid = wrapper.read(BedrockTypes.UUID); // uuid
-                        uuidsToRemove.add(uuid);
+                        if (!isPlayState) {
+                            playerListStorage.removePlayer(uuid);
+                            playerListStorage.removePendingProfile(uuid);
+                        } else {
+                            uuidsToRemove.add(uuid);
+                        }
                     }
                     default -> throw new IllegalStateException("Unhandled PlayerListPacketType: " + action);
                 }
+            }
+
+            if (!isPlayState) {
+                return;
             }
 
             uuidsToRemoveSafe.addAll(uuidsToRemove); // TODO: This might be a little jank
@@ -162,7 +181,11 @@ public final class HudPackets {
 
                 PacketFactory.sendJavaCustomChatCompletions(wrapper.user(), CustomChatCompletionsAction.ADD, names.toArray(new String[0]));
             }
-        });
+        };
+        protocol.registerClientboundTransition(ClientboundBedrockPackets.PLAYER_LIST,
+            State.CONFIGURATION, playerListHandler,
+            State.PLAY, playerListHandler
+        );
         protocol.registerClientbound(ClientboundBedrockPackets.SET_TITLE, null, wrapper -> {
             final int rawType = wrapper.read(BedrockTypes.VAR_INT); // type
             final SetTitlePacket_TitleType type = SetTitlePacket_TitleType.getByValue(rawType);
@@ -300,8 +323,8 @@ public final class HudPackets {
                 }
 
                 if (resetAll) {
-                    // TODO
-                    return;
+                    scoreboardTracker.removeEntryFromAllObjectives(wrapper.user(), scoreboardId);
+                    continue;
                 }
 
                 final ScoreboardObjective objective = scoreboardTracker.getObjective(objectiveName);
@@ -380,6 +403,7 @@ public final class HudPackets {
         });
         protocol.registerClientbound(ClientboundBedrockPackets.BOSS_EVENT, ClientboundPackets26_3.BOSS_EVENT, wrapper -> {
             final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
+            final ScoreboardTracker scoreboardTracker = wrapper.user().get(ScoreboardTracker.class);
             final long bossEntityUniqueId = wrapper.read(BedrockTypes.VAR_LONG); // boss entity unique id
             final int rawUpdateType = wrapper.read(Types.BYTE); // update type
             final BossEventUpdateType updateType = BossEventUpdateType.getByValue(rawUpdateType);
@@ -390,38 +414,67 @@ public final class HudPackets {
             }
 
             final String bossName = wrapper.read(BedrockTypes.STRING);
-            wrapper.read(BedrockTypes.STRING); // filtered boss name
+            final String filteredBossName = wrapper.read(BedrockTypes.STRING); // filtered boss name
             final float healthPercent = wrapper.read(BedrockTypes.FLOAT_LE);
-            final int color = wrapper.read(Types.BYTE);
-            final int overlay = wrapper.read(Types.BYTE);
+            final int color = wrapper.read(Types.BYTE) & 0xFF;
+            final int overlay = wrapper.read(Types.BYTE) & 0xFF;
+
+            final int javaColor = switch (color) {
+                case 0, 1, 2, 3, 4, 5 -> color;
+                case 6 -> 5; // RebeccaPurple -> Purple
+                case 7 -> 6; // White -> White
+                default -> 0;
+            };
+            final int javaOverlay = MathUtil.getOrFallback(overlay, 0, 4, 0);
+            final float clampedHealth = Float.isFinite(healthPercent) ? Math.max(0F, Math.min(1F, healthPercent)) : 0F;
 
             final Entity entity = entityTracker.getEntityByUid(bossEntityUniqueId);
-            if (entity == null) {
-                wrapper.cancel();
-                return;
+            final UUID bossUuid;
+            final boolean isActive;
+            if (entity != null) {
+                bossUuid = entity.javaUuid();
+                isActive = entity.hasBossBar();
+            } else {
+                isActive = scoreboardTracker.hasVirtualBossBar(bossEntityUniqueId);
+                bossUuid = updateType == BossEventUpdateType.Add
+                    ? scoreboardTracker.getOrCreateVirtualBossBar(bossEntityUniqueId)
+                    : scoreboardTracker.getVirtualBossBar(bossEntityUniqueId);
+                if (bossUuid == null) {
+                    wrapper.cancel();
+                    return;
+                }
             }
-            wrapper.write(Types.UUID, entity.javaUuid()); // uuid
+
+            wrapper.write(Types.UUID, bossUuid); // uuid
             switch (updateType) {
                 case Add -> {
-                    if (!entity.hasBossBar()) {
-                        entity.setHasBossBar(true);
+                    if (!isActive) {
+                        if (entity != null) {
+                            entity.setHasBossBar(true);
+                            sendBossEventAck(wrapper, bossEntityUniqueId, BossEventUpdateType.PlayerAdded, bossName, filteredBossName, clampedHealth, color, overlay);
+                        }
                         wrapper.write(Types.VAR_INT, BossEventOperationType.ADD.ordinal()); // operation
                         wrapper.write(Types.TAG, TextUtil.stringToNbt(wrapper.user().get(ResourcePackStorage.class).getTexts().translate(bossName))); // name
-                        wrapper.write(Types.FLOAT, healthPercent); // progress
-                        wrapper.write(Types.VAR_INT, MathUtil.getOrFallback(color, 0, 5, 0)); // color
-                        wrapper.write(Types.VAR_INT, overlay); // overlay
+                        wrapper.write(Types.FLOAT, clampedHealth); // progress
+                        wrapper.write(Types.VAR_INT, javaColor); // color
+                        wrapper.write(Types.VAR_INT, javaOverlay); // overlay
                         wrapper.write(Types.UNSIGNED_BYTE, (short) 0); // flags
                     } else {
                         wrapper.cancel();
                     }
                 }
                 case Remove -> {
-                    entity.setHasBossBar(false);
+                    if (entity != null) {
+                        entity.setHasBossBar(false);
+                        sendBossEventAck(wrapper, bossEntityUniqueId, BossEventUpdateType.PlayerRemoved, bossName, filteredBossName, clampedHealth, color, overlay);
+                    } else {
+                        scoreboardTracker.removeVirtualBossBar(bossEntityUniqueId);
+                    }
                     wrapper.write(Types.VAR_INT, BossEventOperationType.REMOVE.ordinal()); // operation
                 }
                 case Update_Percent -> {
                     wrapper.write(Types.VAR_INT, BossEventOperationType.UPDATE_PROGRESS.ordinal()); // operation
-                    wrapper.write(Types.FLOAT, healthPercent); // progress
+                    wrapper.write(Types.FLOAT, clampedHealth); // progress
                 }
                 case Update_Name -> {
                     wrapper.write(Types.VAR_INT, BossEventOperationType.UPDATE_NAME.ordinal()); // operation
@@ -429,8 +482,8 @@ public final class HudPackets {
                 }
                 case Update_Properties, Update_Style -> {
                     wrapper.write(Types.VAR_INT, BossEventOperationType.UPDATE_STYLE.ordinal()); // operation
-                    wrapper.write(Types.VAR_INT, MathUtil.getOrFallback(color, 0, 5, 0)); // color
-                    wrapper.write(Types.VAR_INT, overlay); // overlay
+                    wrapper.write(Types.VAR_INT, javaColor); // color
+                    wrapper.write(Types.VAR_INT, javaOverlay); // overlay
                 }
                 case PlayerAdded, PlayerRemoved, Query -> wrapper.cancel();
                 default -> throw new IllegalStateException("Unhandled BossEventUpdateType: " + updateType);
@@ -439,18 +492,12 @@ public final class HudPackets {
         protocol.registerClientbound(ClientboundBedrockPackets.DEATH_INFO, null, wrapper -> {
             wrapper.cancel();
             final GameSessionStorage gameSession = wrapper.user().get(GameSessionStorage.class);
-            final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
             final String message = wrapper.read(BedrockTypes.STRING); // death cause message
             final String[] parameters = wrapper.read(BedrockTypes.STRING_ARRAY); // parameters
 
             final Function<String, String> translator = wrapper.user().get(ResourcePackStorage.class).getTexts().lookup();
             gameSession.setDeathMessage(TextUtil.stringToTextComponent(BedrockTranslator.translate(message, translator, parameters)));
-            if (entityTracker.getClientPlayer().isDead()) {
-                final PacketWrapper playerCombatKill = PacketWrapper.create(ClientboundPackets26_3.PLAYER_COMBAT_KILL, wrapper.user());
-                playerCombatKill.write(Types.VAR_INT, entityTracker.getClientPlayer().javaId()); // entity id
-                playerCombatKill.write(Types.TAG, TextUtil.textComponentToNbt(gameSession.getDeathMessage())); // message
-                playerCombatKill.send(BedrockProtocol.class);
-            }
+            sendJavaDeathMessage(wrapper.user());
         });
         protocol.registerClientbound(ClientboundBedrockPackets.GUI_DATA_PICK_ITEM, ClientboundPackets26_3.SYSTEM_CHAT, wrapper -> {
             final String itemName = wrapper.read(BedrockTypes.STRING); // item name
@@ -464,6 +511,38 @@ public final class HudPackets {
             }
             wrapper.write(Types.BOOLEAN, true); // overlay
         });
+    }
+
+    private static void sendBossEventAck(final PacketWrapper wrapper, final long bossEntityUniqueId, final BossEventUpdateType ackType, final String bossName, final String filteredBossName, final float healthPercent, final int color, final int overlay) {
+        final PacketWrapper ack = PacketWrapper.create(ServerboundBedrockPackets.BOSS_EVENT, wrapper.user());
+        ack.write(BedrockTypes.VAR_LONG, bossEntityUniqueId);
+        ack.write(Types.BYTE, (byte) ackType.getValue());
+        ack.write(BedrockTypes.STRING, bossName);
+        ack.write(BedrockTypes.STRING, filteredBossName);
+        ack.write(BedrockTypes.FLOAT_LE, healthPercent);
+        ack.write(Types.BYTE, (byte) color);
+        ack.write(Types.BYTE, (byte) overlay);
+        ack.sendToServer(BedrockProtocol.class);
+    }
+
+    public static void sendJavaDeathMessage(final UserConnection user) {
+        final var player = user.get(EntityTracker.class).getClientPlayer();
+        if (!player.isDead()) {
+            return;
+        }
+        final var message = user.get(GameSessionStorage.class).getDeathMessage();
+        final boolean showReason = message != null && Boolean.TRUE.equals(user.get(GameRulesStorage.class).getGameRule("showDeathMessages"));
+        final PacketWrapper death = PacketWrapper.create(ClientboundPackets26_3.PLAYER_COMBAT_KILL, user);
+        death.write(Types.VAR_INT, player.javaId()); // entity id
+        death.write(Types.TAG, showReason ? TextUtil.textComponentToNbt(message) : TextUtil.stringToNbt("")); // message
+        death.send(BedrockProtocol.class);
+    }
+
+    public static void sendJavaLocalDeath(final UserConnection user, final boolean wasAlive) {
+        final var player = user.get(EntityTracker.class).getClientPlayer();
+        if (wasAlive && player.isInitiallySpawned()) {
+            sendJavaDeathMessage(user);
+        }
     }
 
     private HudPackets() {

@@ -34,6 +34,9 @@ import java.util.List;
 public class SignBlockEntityRewriter implements BlockEntityRewriter.Rewriter {
 
     private static final String[] TEXT_CONTAINER_KEYS = {"FrontText", "BackText"};
+    private static final int MAX_TEXT_BYTES = 512;
+    public static final String FULL_BRIGHT_TAG = "viabedrock:full_bright";
+    public static final String PERSIST_FORMATTING_TAG = "viabedrock:persist_formatting";
 
     public static void upgradeData(final CompoundTag data) {
         if (data.get("Text1") instanceof StringTag) {
@@ -138,7 +141,7 @@ public class SignBlockEntityRewriter implements BlockEntityRewriter.Rewriter {
     private CompoundTag translateText(final CompoundTag bedrockText) {
         final CompoundTag javaText = new CompoundTag();
 
-        final String text = bedrockText.getString("Text", "");
+        final String text = truncateUtf8(bedrockText.getString("Text", ""), MAX_TEXT_BYTES);
         final List<TextComponent> components = new ArrayList<>();
         if (bedrockText.get("PersistFormatting") instanceof ByteTag persistFormatting && persistFormatting.asByte() != 0) {
             for (String line : BedrockTextUtils.split(text, "\n")) {
@@ -148,12 +151,15 @@ public class SignBlockEntityRewriter implements BlockEntityRewriter.Rewriter {
             for (String line : text.split("\n")) {
                 components.add(TextUtil.stringToTextComponent(line));
             }
+            javaText.putBoolean(PERSIST_FORMATTING_TAG, false);
         }
 
         final boolean ignoreLighting = !(bedrockText.get("IgnoreLighting") instanceof ByteTag ignoreLightingTag) || ignoreLightingTag.asByte() != 0;
         final boolean hideGlowOutline = bedrockText.get("HideGlowOutline") instanceof ByteTag hideGlowOutlineTag && hideGlowOutlineTag.asByte() != 0;
         if (!hideGlowOutline && ignoreLighting) {
             javaText.putByte("has_glowing_text", (byte) 1);
+        } else if (ignoreLighting) {
+            javaText.putBoolean(FULL_BRIGHT_TAG, true);
         }
 
         if (bedrockText.get("SignTextColor") instanceof IntTag signTextColorTag) {
@@ -162,8 +168,24 @@ public class SignBlockEntityRewriter implements BlockEntityRewriter.Rewriter {
                 components.clear();
             }
             javaText.putString("color", DyeColor.getClosestDyeColor(signTextColor).name().toLowerCase());
+            // Bedrock keeps formatting colors on undyed black text, but a dye color replaces them.
+            final boolean dyed = (signTextColor & 0xFFFFFF) != 0;
             for (TextComponent component : components) {
-                component.forEach(c -> c.getStyle().setColor(signTextColor));
+                component.forEach(c -> {
+                    if (dyed || c.getStyle().getColor() == null) {
+                        c.getStyle().setColor(signTextColor);
+                    }
+                });
+            }
+        }
+
+        if (!ignoreLighting) {
+            for (TextComponent component : components) {
+                component.forEach(c -> {
+                    if (c.getStyle().getColor() != null) {
+                        c.getStyle().setColor(halveRgb(c.getStyle().getColor().getRgbValue()));
+                    }
+                });
             }
         }
 
@@ -174,6 +196,23 @@ public class SignBlockEntityRewriter implements BlockEntityRewriter.Rewriter {
         javaText.put("messages", messages);
 
         return javaText;
+    }
+
+    private static int halveRgb(final int rgb) {
+        return ((((rgb >> 16) & 0xFF) + 1) >> 1) << 16 | ((((rgb >> 8) & 0xFF) + 1) >> 1) << 8 | (((rgb & 0xFF) + 1) >> 1);
+    }
+
+    private static String truncateUtf8(final String text, final int maxBytes) {
+        int bytes = 0;
+        for (int i = 0; i < text.length(); ) {
+            final int codePoint = text.codePointAt(i);
+            bytes += codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+            if (bytes > maxBytes) {
+                return text.substring(0, i);
+            }
+            i += Character.charCount(codePoint);
+        }
+        return text;
     }
 
 }

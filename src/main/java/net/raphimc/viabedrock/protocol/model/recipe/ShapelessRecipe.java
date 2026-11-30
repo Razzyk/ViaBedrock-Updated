@@ -46,23 +46,33 @@ public class ShapelessRecipe extends Recipe {
     }
 
     @Override
+    public boolean isRecipeBookDisplayable() {
+        return "crafting_table".equals(this.getRecipeTag()) && !this.ingredients.isEmpty() && !this.results.isEmpty();
+    }
+
+    @Override
+    public List<ItemDescriptor> getRecipeIngredients() {
+        return this.ingredients;
+    }
+
+    @Override
     public void writeJavaRecipeData(final PacketWrapper packet, final UserConnection user) {
-        packet.write(Types.VAR_INT, 0); // Recipe Display Type
-        packet.write(Types.VAR_INT, this.getIngredients().size()); // Ingredient Count
-        for (ItemDescriptor ingredient : this.getIngredients()) {
-            ingredient.writeJavaIngredientData(packet, user); // Write each ingredient
+        packet.write(Types.VAR_INT, 0); // crafting_shapeless
+        packet.write(Types.VAR_INT, this.ingredients.size()); // ingredient count
+        for (ItemDescriptor ingredient : this.ingredients) {
+            ingredient.writeJavaIngredientData(packet, user);
         }
-        new ItemDescriptor.DefaultDescriptor(this.results.get(0).identifier(), this.results.get(0).auxValue()).writeJavaIngredientData(packet, user);
-        new ItemDescriptor.InvalidDescriptor().writeJavaIngredientData(packet, user); //TODO: Crafting Station
+        ItemDescriptor.writeJavaItemSlotDisplay(packet, user, this.results.get(0));
+        ItemDescriptor.writeJavaNamedItemSlotDisplay(packet, "minecraft:crafting_table");
     }
 
     @Override
     public String toString() {
         return "ShapelessRecipe{"
-                + "uniqueId='" + getUniqueId() + '\''
-                + ", recipeId=" + getRecipeId()
-                + ", recipeTag='" + getRecipeTag() + '\''
-                + ", priority=" + getPriority()
+                + "uniqueId='" + this.getUniqueId() + '\''
+                + ", recipeId=" + this.getRecipeId()
+                + ", recipeTag='" + this.getRecipeTag() + '\''
+                + ", priority=" + this.getPriority()
                 + ", ingredients=" + this.ingredients
                 + ", results=" + this.results
                 + '}';

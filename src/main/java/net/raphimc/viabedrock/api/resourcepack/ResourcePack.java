@@ -23,6 +23,7 @@ import com.viaversion.viaversion.libs.gson.JsonObject;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.resourcepack.content.Content;
 import net.raphimc.viabedrock.api.resourcepack.content.InMemoryContent;
+import net.raphimc.viabedrock.api.resourcepack.content.SubpackContent;
 import net.raphimc.viabedrock.api.resourcepack.content.ZipContent;
 
 import javax.crypto.Cipher;
@@ -33,6 +34,7 @@ import java.io.DataInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -50,12 +52,15 @@ public class ResourcePack {
     private final String name;
     private final Content content;
     private final List<Key> dependencies;
+    private final Set<String> subpacks;
 
     public ResourcePack(Content content) {
         try {
             if (!content.contains("manifest.json") && !content.contains("pack_manifest.json")) {
-                // CDN packs are allowed to contain a single .zip file at the root
-                final List<String> files = content.getFilesDeep("", "");
+                // CDN packs are allowed to contain a single .zip/.mcpack file at the root (ignoring macOS metadata)
+                final List<String> files = content.getFilesDeep("", "").stream()
+                    .filter(path -> !isArchiveMetadata(path))
+                    .toList();
                 if (files.size() == 1 && (files.get(0).endsWith(".zip") || files.get(0).endsWith(".mcpack"))) {
                     content = new ZipContent(content.get(files.get(0)));
                 }
@@ -67,23 +72,34 @@ public class ResourcePack {
                 throw new IllegalStateException("Missing manifest.json");
             }
             final JsonObject manifestJson = content.contains("manifest.json") ? content.getJson("manifest.json") : content.getJson("pack_manifest.json");
-            final int formatVersion = manifestJson.get("format_version").getAsInt();
-            if (formatVersion < 1 || formatVersion > 3) {
-                throw new IllegalStateException("Unsupported format version: " + formatVersion);
+            if (manifestJson == null || !manifestJson.has("header") || !manifestJson.get("header").isJsonObject()) {
+                throw new IllegalStateException("Invalid manifest.json");
+            }
+            if (manifestJson.has("format_version") && manifestJson.get("format_version").isJsonPrimitive()) {
+                final int formatVersion = manifestJson.get("format_version").getAsInt();
+                if (formatVersion < 1 || formatVersion > 4) {
+                    throw new IllegalStateException("Unsupported format version: " + formatVersion);
+                }
             }
             final JsonObject headerObj = manifestJson.getAsJsonObject("header");
-            final UUID id = UUID.fromString(headerObj.get("uuid").getAsString());
-            this.key = new Key(id, versionString(headerObj.get("version")));
-            this.name = headerObj.get("name").getAsString();
+            final UUID id = UUID.fromString(headerObj.get("uuid").getAsString().trim());
+            final String version = headerObj.has("version") ? versionString(headerObj.get("version")) : "0.0.0";
+            this.key = new Key(id, version);
+            this.name = headerObj.has("name") && headerObj.get("name").isJsonPrimitive() ? headerObj.get("name").getAsString() : id.toString();
             final List<Key> dependencies = new ArrayList<>();
             if (manifestJson.get("dependencies") instanceof JsonArray entries) {
                 for (JsonElement entry : entries) {
                     if (entry instanceof JsonObject dependency && dependency.has("uuid") && dependency.has("version")) {
-                        dependencies.add(new Key(UUID.fromString(dependency.get("uuid").getAsString()), versionString(dependency.get("version"))));
+                        try {
+                            dependencies.add(new Key(UUID.fromString(dependency.get("uuid").getAsString().trim()), versionString(dependency.get("version"))));
+                        } catch (final RuntimeException e) {
+                            ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Ignoring invalid dependency entry in pack " + this.key, e);
+                        }
                     }
                 }
             }
             this.dependencies = List.copyOf(dependencies);
+            this.subpacks = parseSubpacks(manifestJson);
             /*if (formatVersion >= 2) { // Technically needed, but not feasible to implement currently
              *     final Semver minEngineVersion;
              *     if (formatVersion >= 3) {
@@ -105,13 +121,48 @@ public class ResourcePack {
         this.key = source.key;
         this.name = source.name;
         this.dependencies = source.dependencies;
+        this.subpacks = source.subpacks;
         this.content = content;
     }
 
+    private static Set<String> parseSubpacks(final JsonObject manifestJson) {
+        if (!(manifestJson.get("subpacks") instanceof JsonArray entries)) {
+            return Set.of();
+        }
+        final Set<String> subpacks = new HashSet<>();
+        for (JsonElement entry : entries) {
+            if (entry instanceof JsonObject subpack && subpack.has("folder_name") && subpack.get("folder_name").isJsonPrimitive()) {
+                final String folder = subpack.get("folder_name").getAsString().trim();
+                if (!folder.isEmpty()) {
+                    subpacks.add(folder);
+                }
+            }
+        }
+        return Set.copyOf(subpacks);
+    }
+
     private static String versionString(final JsonElement version) {
-        return version instanceof JsonArray parts
-            ? StreamSupport.stream(parts.spliterator(), false).map(JsonElement::getAsString).collect(Collectors.joining("."))
-            : version.getAsString();
+        if (version instanceof JsonArray parts) {
+            return StreamSupport.stream(parts.spliterator(), false).map(JsonElement::getAsString).collect(Collectors.joining("."));
+        }
+        if (version instanceof JsonObject semver && semver.has("major") && semver.has("minor") && semver.has("patch")) {
+            final StringBuilder result = new StringBuilder()
+                .append(semver.get("major").getAsInt()).append('.')
+                .append(semver.get("minor").getAsInt()).append('.')
+                .append(semver.get("patch").getAsInt());
+            if (semver.has("preRelease")) {
+                result.append('-').append(semver.get("preRelease").getAsString());
+            }
+            if (semver.has("buildMeta")) {
+                result.append('+').append(semver.get("buildMeta").getAsString());
+            }
+            return result.toString();
+        }
+        return version.getAsString();
+    }
+
+    private static boolean isArchiveMetadata(final String path) {
+        return path.startsWith("__MACOSX/") || path.equals(".DS_Store") || path.endsWith("/.DS_Store");
     }
 
     private static Content unwrapDirectory(final Content original) {
@@ -119,37 +170,53 @@ public class ResourcePack {
         if (files.isEmpty()) {
             return original;
         }
-        final int slash = files.get(0).indexOf('/');
-        if (slash < 0) {
+        String bestManifest = null;
+        int bestDepth = Integer.MAX_VALUE;
+        for (String path : files) {
+            if (isArchiveMetadata(path) || path.contains("subpacks/")) {
+                continue;
+            }
+            if (path.endsWith("/manifest.json") || path.endsWith("/pack_manifest.json")) {
+                final int depth = (int) path.chars().filter(c -> c == '/').count();
+                if (depth < bestDepth || (depth == bestDepth && path.endsWith("/manifest.json") && (bestManifest == null || !bestManifest.endsWith("/manifest.json")))) {
+                    bestDepth = depth;
+                    bestManifest = path;
+                }
+            }
+        }
+        if (bestManifest == null) {
             return original;
         }
-        final String prefix = files.get(0).substring(0, slash + 1);
-        if ((!original.contains(prefix + "manifest.json") && !original.contains(prefix + "pack_manifest.json"))
-            || files.stream().anyMatch(path -> !path.startsWith(prefix))) {
-            return original;
-        }
+        final String prefix = bestManifest.substring(0, bestManifest.lastIndexOf('/') + 1);
         final Content normalized = new InMemoryContent();
         for (String file : files) {
-            normalized.copyFrom(original, file, file.substring(prefix.length()));
+            if (file.startsWith(prefix)) {
+                final String stripped = file.substring(prefix.length());
+                if (!stripped.isEmpty()) {
+                    normalized.copyFrom(original, file, stripped);
+                }
+            }
         }
         return normalized;
     }
 
+    public boolean hasSubpack(final String subpackName) {
+        return subpackName == null
+            || subpackName.isEmpty()
+            || this.subpacks.contains(subpackName)
+            || !this.content.getFilesDeep("subpacks/" + subpackName + "/", "").isEmpty();
+    }
+
+    public boolean hasSubpacks() {
+        return !this.subpacks.isEmpty();
+    }
+
     public ResourcePack selectSubpack(final String name) {
-        if (name.isEmpty()) {
+        final String effective = this.hasSubpack(name) ? (name == null ? "" : name) : "";
+        if (effective.isEmpty() && !this.hasSubpacks()) {
             return this;
         }
-        final String prefix = "subpacks/" + name + "/";
-        final List<String> files = this.content.getFilesDeep(prefix, "");
-        if (files.isEmpty()) {
-            return this;
-        }
-        final Content merged = new InMemoryContent();
-        merged.putAll(this.content);
-        for (String path : files) {
-            merged.copyFrom(this.content, path, path.substring(prefix.length()));
-        }
-        return new ResourcePack(this, merged);
+        return new ResourcePack(this, new SubpackContent(this.content, effective));
     }
 
     public List<Key> dependencies() {
@@ -158,70 +225,131 @@ public class ResourcePack {
 
     public void decryptContent(final byte[] contentKey, final String expectedContentId) {
         try {
-            if (!this.content.contains("contents.json")) {
-                throw new IllegalStateException("Missing contents.json");
+            if (contentKey == null || (contentKey.length != 16 && contentKey.length != 24 && contentKey.length != 32)) {
+                throw new IllegalArgumentException("Invalid AES content key length: " + (contentKey == null ? 0 : contentKey.length));
             }
-            final DataInputStream contents = new DataInputStream(new ByteArrayInputStream(this.content.get("contents.json")));
-            contents.mark(256);
-            final byte[] version = contents.readNBytes(4); // version
-            if (!Arrays.equals(version, CONTENTS_JSON_ENCRYPTION_VERSION)) {
-                throw new IllegalStateException("contents.json version mismatch: " + Arrays.toString(version) + " != " + Arrays.toString(CONTENTS_JSON_ENCRYPTION_VERSION));
+            if (this.isEncryptedContentsFile("contents.json")) {
+                this.decryptContentsFile("contents.json", "", contentKey, expectedContentId);
             }
-            final byte[] magic = contents.readNBytes(4); // magic
-            if (!Arrays.equals(magic, CONTENTS_JSON_ENCRYPTION_MAGIC)) {
-                throw new IllegalStateException("contents.json magic mismatch: " + Arrays.toString(magic) + " != " + Arrays.toString(CONTENTS_JSON_ENCRYPTION_MAGIC));
-            }
-            contents.skipNBytes(8); // ?
-            final String contentId = new String(contents.readNBytes(contents.readUnsignedByte()), StandardCharsets.UTF_8); // content id
-            if (!contentId.equalsIgnoreCase(expectedContentId)) {
-                throw new IllegalStateException("contents.json content id mismatch: " + contentId + " != " + expectedContentId);
-            }
-            contents.reset();
-            contents.skipNBytes(256); // header
-            final Cipher aesCfb8 = Cipher.getInstance("AES/CFB8/NoPadding");
-            aesCfb8.init(Cipher.DECRYPT_MODE, new SecretKeySpec(contentKey, "AES"), new IvParameterSpec(Arrays.copyOfRange(contentKey, 0, 16)));
-            this.content.put("contents.json", aesCfb8.doFinal(contents.readAllBytes())); // encrypted contents.json
-
-            final JsonObject contentsJson = this.content.getJson("contents.json");
-            final JsonArray contentArray = contentsJson.getAsJsonArray("content");
-            for (JsonElement element : contentArray) {
-                final JsonObject contentItem = element.getAsJsonObject();
-                if (!contentItem.has("key") || contentItem.get("key").isJsonNull()) {
-                    continue;
+            for (String path : this.content.getFilesDeep("subpacks/", "/contents.json")) {
+                if (this.isEncryptedContentsFile(path)) {
+                    final String prefix = path.substring(0, path.length() - "contents.json".length());
+                    try {
+                        this.decryptContentsFile(path, prefix, contentKey, expectedContentId);
+                    } catch (final Throwable e) {
+                        ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to decrypt subpack contents file " + path + " in pack " + this.key, e);
+                    }
                 }
-                final String path = contentItem.get("path").getAsString();
-                if (!this.content.contains(path)) {
-                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing resource pack file: " + path);
-                    continue;
-                }
-                if (UNENCRYPTED_FILES.contains(path)) {
-                    continue;
-                }
-
-                final byte[] key = contentItem.get("key").getAsString().getBytes(StandardCharsets.ISO_8859_1);
-                aesCfb8.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(Arrays.copyOfRange(key, 0, 16)));
-                this.content.put(path, aesCfb8.doFinal(this.content.get(path)));
             }
         } catch (final Throwable e) {
             throw new RuntimeException("Failed to decrypt content", e);
         }
     }
 
+    private void decryptContentsFile(final String contentsPath, final String pathPrefix, final byte[] contentKey, final String expectedContentId) throws Exception {
+        final byte[] raw = this.content.get(contentsPath);
+        if (raw == null || raw.length < 256) {
+            throw new IllegalStateException("Missing or truncated " + contentsPath);
+        }
+        final DataInputStream contents = new DataInputStream(new ByteArrayInputStream(raw));
+        contents.mark(256);
+        final byte[] version = contents.readNBytes(4); // version
+        if (!Arrays.equals(version, CONTENTS_JSON_ENCRYPTION_VERSION)) {
+            throw new IllegalStateException(contentsPath + " version mismatch: " + Arrays.toString(version) + " != " + Arrays.toString(CONTENTS_JSON_ENCRYPTION_VERSION));
+        }
+        final byte[] magic = contents.readNBytes(4); // magic
+        if (!Arrays.equals(magic, CONTENTS_JSON_ENCRYPTION_MAGIC)) {
+            throw new IllegalStateException(contentsPath + " magic mismatch: " + Arrays.toString(magic) + " != " + Arrays.toString(CONTENTS_JSON_ENCRYPTION_MAGIC));
+        }
+        contents.skipNBytes(8); // ?
+        final int idLen = contents.readUnsignedByte();
+        final String contentId = new String(contents.readNBytes(idLen), StandardCharsets.UTF_8); // content id
+        if (expectedContentId != null && !expectedContentId.isEmpty()
+            && !contentId.equalsIgnoreCase(expectedContentId)
+            && !contentId.equalsIgnoreCase(this.key.id().toString())) {
+            throw new IllegalStateException(contentsPath + " content id mismatch: " + contentId + " != " + expectedContentId);
+        }
+        contents.reset();
+        contents.skipNBytes(256); // header
+        final Cipher aesCfb8 = Cipher.getInstance("AES/CFB8/NoPadding");
+        aesCfb8.init(Cipher.DECRYPT_MODE, new SecretKeySpec(contentKey, "AES"), new IvParameterSpec(Arrays.copyOf(contentKey, 16)));
+        final byte[] decryptedContents = aesCfb8.doFinal(contents.readAllBytes());
+        final JsonObject contentsJson = Content.parseJsonObject(new String(decryptedContents, StandardCharsets.UTF_8));
+        if (contentsJson == null || !contentsJson.has("content") || !contentsJson.get("content").isJsonArray()) {
+            throw new IllegalStateException("Invalid decrypted " + contentsPath);
+        }
+        this.content.put(contentsPath, decryptedContents);
+
+        final JsonArray contentArray = contentsJson.getAsJsonArray("content");
+        for (JsonElement element : contentArray) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            final JsonObject contentItem = element.getAsJsonObject();
+            if (!contentItem.has("key") || contentItem.get("key").isJsonNull() || !contentItem.get("key").isJsonPrimitive()) {
+                continue;
+            }
+            final String keyString = contentItem.get("key").getAsString();
+            if (keyString.isEmpty()) {
+                continue;
+            }
+            if (!contentItem.has("path") || !contentItem.get("path").isJsonPrimitive()) {
+                continue;
+            }
+            String relativePath = contentItem.get("path").getAsString().replace('\\', '/');
+            while (relativePath.startsWith("./")) {
+                relativePath = relativePath.substring(2);
+            }
+            while (relativePath.startsWith("/")) {
+                relativePath = relativePath.substring(1);
+            }
+            if (relativePath.isEmpty() || UNENCRYPTED_FILES.contains(relativePath)) {
+                continue;
+            }
+            final String fullPath = pathPrefix + relativePath;
+            if (!this.content.contains(fullPath)) {
+                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing resource pack file: " + fullPath);
+                continue;
+            }
+
+            final byte[] key = keyString.getBytes(StandardCharsets.ISO_8859_1);
+            if (key.length != 16 && key.length != 24 && key.length != 32) {
+                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Skipping file with invalid AES key length (" + key.length + "): " + fullPath);
+                continue;
+            }
+            aesCfb8.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(Arrays.copyOf(key, 16)));
+            this.content.put(fullPath, aesCfb8.doFinal(this.content.get(fullPath)));
+        }
+    }
+
     public boolean isContentEncrypted() {
+        if (this.isEncryptedContentsFile("contents.json")) {
+            return true;
+        }
+        for (String path : this.content.getFilesDeep("subpacks/", "/contents.json")) {
+            if (this.isEncryptedContentsFile(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isEncryptedContentsFile(final String path) {
         try {
-            if (!this.content.contains("contents.json")) {
+            if (!this.content.contains(path)) {
                 return false;
             }
-            final DataInputStream contents = new DataInputStream(new ByteArrayInputStream(this.content.get("contents.json")));
+            final byte[] raw = this.content.get(path);
+            if (raw == null || raw.length < 256) {
+                return false;
+            }
+            final DataInputStream contents = new DataInputStream(new ByteArrayInputStream(raw));
             final byte[] version = contents.readNBytes(4); // version
             if (!Arrays.equals(version, CONTENTS_JSON_ENCRYPTION_VERSION)) {
                 return false;
             }
             final byte[] magic = contents.readNBytes(4); // magic
-            if (!Arrays.equals(magic, CONTENTS_JSON_ENCRYPTION_MAGIC)) {
-                return false;
-            }
-            return true;
+            return Arrays.equals(magic, CONTENTS_JSON_ENCRYPTION_MAGIC);
         } catch (final Throwable e) {
             return false;
         }

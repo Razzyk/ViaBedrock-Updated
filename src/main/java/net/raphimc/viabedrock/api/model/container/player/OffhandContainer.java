@@ -30,6 +30,7 @@ import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.InventoryRequestTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 public class OffhandContainer extends InventorySubContainer {
@@ -56,7 +57,9 @@ public class OffhandContainer extends InventorySubContainer {
     @Override
     protected void onSlotChanged(final int slot, final BedrockItem oldItem, final BedrockItem newItem) {
         super.onSlotChanged(slot, oldItem, newItem);
-        if (slot == 0) {
+        final InventoryRequestTracker requestTracker = this.user.get(InventoryRequestTracker.class);
+        if (slot == 0 && (requestTracker == null || !requestTracker.isPredicting())
+            && (oldItem.isDifferent(newItem) || oldItem.amount() != newItem.amount())) {
             final PacketWrapper mobEquipment = PacketWrapper.create(ServerboundBedrockPackets.MOB_EQUIPMENT, this.user);
             mobEquipment.write(BedrockTypes.UNSIGNED_VAR_LONG, this.user.get(EntityTracker.class).getClientPlayer().runtimeId()); // entity runtime id
             mobEquipment.write(this.user.get(ItemRewriter.class).newItemType(), newItem); // item

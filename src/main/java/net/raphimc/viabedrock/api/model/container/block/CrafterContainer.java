@@ -18,7 +18,7 @@
 package net.raphimc.viabedrock.api.model.container.block;
 
 import com.viaversion.nbt.tag.CompoundTag;
-import com.viaversion.nbt.tag.ShortTag;
+import com.viaversion.nbt.tag.NumberTag;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
@@ -26,6 +26,7 @@ import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 
+import net.raphimc.viabedrock.api.chunk.BedrockBlockEntity;
 import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 
@@ -35,6 +36,7 @@ import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
+import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 
 public class CrafterContainer extends Container {
 
@@ -55,32 +57,36 @@ public class CrafterContainer extends Container {
 
     @Override
     public FullContainerName getFullContainerName(final int slot) {
-        return new FullContainerName(ContainerEnumName.AnvilInputContainer, null); // Bedrock moment, from testing they send AnvilInput
+        return new FullContainerName(ContainerEnumName.CrafterLevelEntityContainer, null);
     }
 
     @Override
     public boolean handleClick(final int revision, final short javaSlot, final byte button, final ContainerInput action) {
-        if (javaSlot >= 0 && javaSlot <= 8) {
-
-            // TODO: Minecraft wiki says it gets handled here but java currently sends a CONTAINER_SLOT_STATE_CHANGED packet which we can use instead
-
+        if (javaSlot == 45) {
             return true;
-        } else if (javaSlot == 45) {
+        }
+        if (javaSlot >= 0 && javaSlot <= 8 && action == ContainerInput.PICKUP
+            && this.getItem(javaSlot).isEmpty()
+            && this.user.get(InventoryTracker.class).getHudContainer().getItem(0).isEmpty()) {
+            // Clicking an empty crafter slot with an empty cursor toggles its disabled state via CONTAINER_SLOT_STATE_CHANGED.
             return true;
         }
         return super.handleClick(revision, javaSlot, button, action);
     }
 
     private boolean[] getCrafterMetadata() {
+        if (this.position == null) {
+            return new boolean[9];
+        }
         final ChunkTracker ct = this.user.get(ChunkTracker.class);
-
-        final CompoundTag tag = ct.getBlockEntity(position).tag();
-        if (tag == null || !tag.contains("disabled_slots")) {
+        final BedrockBlockEntity blockEntity = ct != null ? ct.getBlockEntity(this.position) : null;
+        final CompoundTag tag = blockEntity != null ? blockEntity.tag() : null;
+        if (tag == null || !(tag.get("disabled_slots") instanceof NumberTag maskTag)) {
             return new boolean[9];
         }
 
         final boolean[] disabledSlots = new boolean[9];
-        final int mask = ((ShortTag) tag.get("disabled_slots")).asInt();
+        final int mask = maskTag.asInt();
         for (int i = 0; i < 9; i++) {
             disabledSlots[i] = (mask & (1 << i)) != 0;
         }
