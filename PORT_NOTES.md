@@ -27,6 +27,11 @@ and a Java 26.3 client.
 - Dropped item ownership and HUD slot handling.
 
 ### World and blocks
+- Custom block state expansion in Bedrock's native auxiliary-bit order, backed by a
+  runtime palette that preserves states with colliding serialization or hashes.
+- Geyser custom-block fallback mapping (obsidian, mushroom blocks, test blocks).
+- Block breaking parity: deferred/queued breaks and auth-input actions now line up with
+  the Bedrock client, including survival destroy-target retention.
 - Piston and moving-block rewriters, snowlogging and block state updates.
 - Sign, bell and copper golem statue block entity rewriters.
 - Map packets, map palette and trim data support.

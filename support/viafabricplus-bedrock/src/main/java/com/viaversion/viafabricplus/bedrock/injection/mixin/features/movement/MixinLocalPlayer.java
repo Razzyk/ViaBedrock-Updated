@@ -22,15 +22,26 @@
 package com.viaversion.viafabricplus.bedrock.injection.mixin.features.movement;
 
 import com.viaversion.viafabricplus.ViaFabricPlus;
+import com.viaversion.viafabricplus.bedrock.protocoltranslator.network.BedrockConnectionUtil;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import net.minecraft.client.player.LocalPlayer;
 import net.raphimc.viabedrock.api.BedrockProtocolVersion;
+import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.PlayerAuthInputData;
+import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LocalPlayer.class)
 public abstract class MixinLocalPlayer {
+
+    @Unique
+    private boolean viaFabricPlusBedrock$wasCrawling;
 
     @Shadow
     protected abstract boolean isSprintingPossible(final boolean allowedInShallowWater);
@@ -38,6 +49,28 @@ public abstract class MixinLocalPlayer {
     @Redirect(method = {"shouldStopRunSprinting", "canStartSprinting"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/player/LocalPlayer;isSprintingPossible(Z)Z"))
     private boolean allowNonSwimWaterSprinting(final LocalPlayer instance, final boolean allowedInShallowWater) {
         return this.isSprintingPossible(allowedInShallowWater || ViaFabricPlus.api().targetVersion().equals(BedrockProtocolVersion.BEDROCK_LATEST) && (instance.isSwimming() || instance.onGround()));
+    }
+
+    @Inject(method = "tick", at = @At("TAIL"))
+    private void viaFabricPlusBedrock$trackCrawling(final CallbackInfo ci) {
+        if (!BedrockConnectionUtil.isBedrockConnection()) {
+            this.viaFabricPlusBedrock$wasCrawling = false;
+            return;
+        }
+        final boolean crawling = ((LocalPlayer) (Object) this).isVisuallyCrawling();
+        if (crawling == this.viaFabricPlusBedrock$wasCrawling) {
+            return;
+        }
+        this.viaFabricPlusBedrock$wasCrawling = crawling;
+        final UserConnection connection = ViaFabricPlus.api().userConnection();
+        if (connection == null) {
+            return;
+        }
+        final EntityTracker entityTracker = connection.get(EntityTracker.class);
+        final ClientPlayerEntity clientPlayer = entityTracker != null ? entityTracker.getClientPlayer() : null;
+        if (clientPlayer != null) {
+            clientPlayer.addAuthInputData(crawling ? PlayerAuthInputData.StartCrawling : PlayerAuthInputData.StopCrawling);
+        }
     }
 
 }
