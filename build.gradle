@@ -60,7 +60,7 @@ dependencies {
     compileOnly "com.viaversion:viaversion-common:5.12.0"
     compileOnly "org.yaml:snakeyaml:2.7"
     compileOnly "com.google.guava:guava:33.8.0-jre"
-    compileOnly "io.netty:netty-handler:4.2.21.Final"
+    compileOnly "io.netty:netty-handler:4.2.22.Final"
     compileOnly "com.google.code.gson:gson:2.15.0"
     compileOnly("org.cloudburstmc.netty:netty-transport-nethernet:2.0.0.CR6-20261030.131938-23") {
         transitive = false
